@@ -41,8 +41,8 @@ export const useFormBuilder = (initialSections: FormSection[] = []) => {
 
   const reorderSections = useCallback((sourceIndex: number, destinationIndex: number) => {
     setSections(prev => {
-      // Sort first by .order so visual indices match the array being spliced (UDF-AUD-146)
-      const sorted = [...prev].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      // Sort first by .order matching visual display order (UDF-AUD-146, UDF-AUD-359)
+      const sorted = [...prev].sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
       const [removed] = sorted.splice(sourceIndex, 1);
       if (removed) {
         sorted.splice(destinationIndex, 0, removed);
@@ -111,15 +111,20 @@ export const useFormBuilder = (initialSections: FormSection[] = []) => {
     }));
   }, []);
 
-  const reorderFields = useCallback((sectionId: string, sourceIndex: number, destinationIndex: number) => {
+  const reorderFields = useCallback((sectionId: string, sourceIndex: number, destinationIndex: number, movedFieldId?: string) => {
     setSections(prev =>
       prev.map(section => {
         if (section.id === sectionId) {
-          // Sort first by .order so visual indices match the array being spliced (UDF-AUD-146)
-          const sorted = [...section.fields].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-          const [removed] = sorted.splice(sourceIndex, 1);
+          // Sort using the exact same comparator as SectionItem so indices never diverge (UDF-AUD-359)
+          const sorted = [...section.fields].sort(
+            (a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER)
+          );
+          const effectiveSource = movedFieldId ? sorted.findIndex(f => f.id === movedFieldId) : sourceIndex;
+          if (effectiveSource < 0 || effectiveSource >= sorted.length) return section;
+          const clampedDest = Math.max(0, Math.min(destinationIndex, sorted.length - 1));
+          const [removed] = sorted.splice(effectiveSource, 1);
           if (removed) {
-            sorted.splice(destinationIndex, 0, removed);
+            sorted.splice(clampedDest, 0, removed);
           }
           return { 
             ...section, 

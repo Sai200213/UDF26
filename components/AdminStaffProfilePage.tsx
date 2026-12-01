@@ -1,10 +1,12 @@
 
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import { User, Site, SubmittedFormData, Role, StaffUser, Permission } from '../types';
 import { Shield, MapPin, Users, Building, Info, Star, GitBranch, ChevronRight } from 'lucide-react';
 import ProfileAvatar from './ProfileAvatar';
 import { getSiteHeadcounts } from '../src/services/employeeService';
 import { defaultFormSections } from '../src/constants/defaults';
+import { auth, functions } from '../src/firebase/config';
+import { httpsCallable } from 'firebase/functions';
 
 interface AdminStaffProfilePageProps {
   authUser: User | null;
@@ -29,12 +31,94 @@ const AdminStaffProfilePage: React.FC<AdminStaffProfilePageProps> = ({
     return roles.find(r => r.id === authUser?.roleId);
   }, [roles, authUser]);
 
-  const isSuperAdmin = authUser?.roleId === 'role-super-admin' || 
-    authUser?.id === 'super-admin' || 
-    userRole?.id === 'role-super-admin' || 
-    (userRole?.name ? userRole.name.toLowerCase().includes('super admin') : false);
+  // Server-verified effective permissions & claims for this staff account (UDF-AUD-122)
+  const [serverAuthz, setServerAuthz] = useState<{
+    loaded: boolean;
+    isSuperAdmin: boolean;
+    isDisabled: boolean;
+    permissions: string[];
+  }>(() => ({
+    loaded: Array.isArray((authUser as any)?.effectivePermissions),
+    isSuperAdmin: Boolean((authUser as any)?.serverIsSuperAdmin),
+    isDisabled: false,
+    permissions: Array.isArray((authUser as any)?.effectivePermissions)
+      ? (authUser as any).effectivePermissions
+      : []
+  }));
 
-  const hasPermission = (p: Permission) => {
+  useEffect(() => {
+    let cancelled = false;
+    const verifyServerAuthz = async () => {
+      const currentFbUser = auth.currentUser;
+      if (!currentFbUser || currentFbUser.isAnonymous || !authUser?.id) return;
+
+      let tokenSuper = Boolean((authUser as any)?.serverIsSuperAdmin);
+      let tokenDisabled = false;
+      let tokenPerms: string[] = Array.isArray((authUser as any)?.effectivePermissions)
+        ? (authUser as any).effectivePermissions
+        : [];
+
+      try {
+        const tokenRes = await currentFbUser.getIdTokenResult();
+        const claims = tokenRes?.claims || {};
+        tokenSuper = Boolean(claims.isSuperAdmin);
+        tokenDisabled = Boolean(claims.isDisabled);
+        if (Array.isArray(claims.permissions)) {
+          tokenPerms = Array.from(new Set([...tokenPerms, ...(claims.permissions as string[])]));
+        }
+      } catch {
+        // Non-blocking fallback to callable below
+      }
+
+      try {
+        const setClaimsFn = httpsCallable<Record<string, never>, {
+          isSuperAdmin?: boolean;
+          isAdmin?: boolean;
+          isDisabled?: boolean;
+          permissions?: string[];
+        }>(functions, 'setAdminClaims');
+        const res = await setClaimsFn({});
+        if (cancelled) return;
+        const serverData = res.data || {};
+        setServerAuthz({
+          loaded: true,
+          isSuperAdmin: Boolean(serverData.isSuperAdmin ?? tokenSuper),
+          isDisabled: Boolean(serverData.isDisabled ?? tokenDisabled),
+          permissions: Array.isArray(serverData.permissions) ? serverData.permissions : tokenPerms
+        });
+      } catch {
+        if (cancelled) return;
+        setServerAuthz({
+          loaded: tokenPerms.length > 0 || tokenSuper || tokenDisabled,
+          isSuperAdmin: tokenSuper,
+          isDisabled: tokenDisabled,
+          permissions: tokenPerms
+        });
+      }
+    };
+    verifyServerAuthz();
+    return () => { cancelled = true; };
+  }, [authUser?.id, authUser?.roleId]);
+
+  const isSuperAdmin = serverAuthz.loaded
+    ? serverAuthz.isSuperAdmin
+    : (
+      Boolean((authUser as any)?.serverIsSuperAdmin) ||
+      authUser?.roleId === 'role-super-admin' ||
+      authUser?.id === 'super-admin' ||
+      userRole?.id === 'role-super-admin'
+    );
+
+  const hasPermission = useCallback((p: Permission) => {
+    if (serverAuthz.loaded) {
+      if (serverAuthz.isDisabled) return false;
+      if (serverAuthz.isSuperAdmin) return true;
+      return serverAuthz.permissions.includes(p);
+    }
+    if (Array.isArray((authUser as any)?.effectivePermissions)) {
+      if ((authUser as any)?.serverIsSuperAdmin) return true;
+      return (authUser as any).effectivePermissions.includes(p);
+    }
     if (isSuperAdmin) return true;
     if (userRole?.isDisabled === true) return false;
     const overrides = (authUser as any)?.permissionOverrides;
@@ -42,7 +126,7 @@ const AdminStaffProfilePage: React.FC<AdminStaffProfilePageProps> = ({
       return Boolean(overrides[p]);
     }
     return userRole?.permissions?.includes(p) || false;
-  };
+  }, [serverAuthz, authUser, isSuperAdmin, userRole]);
 
   // BUG-A56-02: Read real-time site headcounts from master employees collection
   const [siteHeadcounts, setSiteHeadcounts] = useState<Record<string, number>>({});
@@ -75,34 +159,57 @@ const AdminStaffProfilePage: React.FC<AdminStaffProfilePageProps> = ({
     return assignedSites.reduce((acc, site) => acc + getSiteHeadcount(site.name), 0);
   }, [assignedSites, siteHeadcounts]);
 
-  // Hierarchy Logic
+  // Hierarchy Logic (capability & active site supervision based — UDF-AUD-413)
   const reportingHierarchy = useMemo(() => {
     if (!hasPermission(Permission.VIEW_TEAM_HIERARCHY)) return null;
 
-    // Field Officers are usually role-field-officer or similar
-    const fieldOfficers = staffUsers.filter(s => {
-      if (s.isDisabled === true || (s as any).isActive === false) return false;
-      const role = roles.find(r => r.id === s.roleId);
-      return role?.name?.toLowerCase().includes('field officer') || role?.id === 'role-field-officer';
-    });
-
-    return fieldOfficers.map(fo => {
-      const foSites = sites.filter(s => {
-        if (s.status !== 'Active') return false;
-        const isDirect = s.supervisorId === fo.id;
-        const isInSupervisors = Array.isArray(s.supervisorIds) && s.supervisorIds.includes(fo.id);
-        const isManaged = Array.isArray(fo.sitesManaged) && (
-          fo.sitesManaged.includes(s.id) || fo.sitesManaged.includes(s.name)
-        );
-        return isDirect || isInSupervisors || isManaged;
+    const getEffectiveStaffPerms = (staff: StaffUser, role?: Role): Set<string> => {
+      const base = role && !role.isDisabled && Array.isArray(role.permissions) ? role.permissions : [];
+      const set = new Set<string>(base.map(String));
+      const overrides = staff.permissionOverrides || {};
+      Object.entries(overrides).forEach(([k, v]) => {
+        if (v === true) set.add(k);
+        else if (v === false) set.delete(k);
       });
-      const foHeadcount = foSites.reduce((acc, site) => acc + getSiteHeadcount(site.name), 0);
-      return {
-        ...fo,
-        sites: foSites,
-        headcount: foHeadcount
-      };
-    });
+      return set;
+    };
+
+    const siteOfficers = staffUsers
+      .map(s => {
+        if (s.isDisabled === true || (s as any).isActive === false) return null;
+        const role = roles.find(r => r.id === s.roleId);
+        if (role?.isDisabled) return null;
+        if (s.roleId === 'role-super-admin' || s.id === 'super-admin') return null;
+
+        const perms = getEffectiveStaffPerms(s, role);
+        const isBgvVendor = s.roleId === 'role-bgv-vendor' || perms.has(Permission.BGV_VENDOR);
+        const isSystemWideAdmin = perms.has(Permission.MANAGE_SYSTEM);
+        if (isBgvVendor || isSystemWideAdmin) return null;
+
+        const assignedSitesForStaff = sites.filter(site => {
+          if (site.status !== 'Active') return false;
+          const isDirect = site.supervisorId === s.id;
+          const isInSupervisors = Array.isArray(site.supervisorIds) && site.supervisorIds.includes(s.id);
+          const isManaged = Array.isArray(s.sitesManaged) && (
+            s.sitesManaged.includes(site.id) || s.sitesManaged.includes(site.name)
+          );
+          return isDirect || isInSupervisors || isManaged;
+        });
+
+        const hasFieldCapability = s.roleId === 'role-field-officer' || assignedSitesForStaff.length > 0;
+        if (!hasFieldCapability) return null;
+
+        const foHeadcount = assignedSitesForStaff.reduce((acc, site) => acc + getSiteHeadcount(site.name), 0);
+        return {
+          ...s,
+          roleLabel: role?.name || 'Operations Supervisor',
+          sites: assignedSitesForStaff,
+          headcount: foHeadcount
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+    return siteOfficers;
   }, [hasPermission, staffUsers, roles, sites, siteHeadcounts]);
 
   return (
@@ -155,7 +262,7 @@ const AdminStaffProfilePage: React.FC<AdminStaffProfilePageProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {reportingHierarchy.length === 0 ? (
-              <div className="col-span-full py-6 text-center text-gray-400 italic text-sm">No Field Officers registered in the system.</div>
+              <div className="col-span-full py-6 text-center text-gray-400 italic text-sm">No site supervisors or field officers registered in the system.</div>
             ) : (
               reportingHierarchy.map(fo => (
                 <div key={fo.id} className="p-4 rounded-lg border border-gray-100 bg-gray-50 hover:border-indigo-200 transition-colors">
@@ -166,7 +273,7 @@ const AdminStaffProfilePage: React.FC<AdminStaffProfilePageProps> = ({
                       </div>
                       <div>
                         <p className="text-sm font-bold text-gray-800">{fo.name}</p>
-                        <p className="text-[10px] text-indigo-500 font-bold uppercase tracking-tight">Field Officer</p>
+                        <p className="text-[10px] text-indigo-500 font-bold uppercase tracking-tight">{(fo as any).roleLabel || 'Operations Supervisor'}</p>
                       </div>
                     </div>
                     <div className="text-right">

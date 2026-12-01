@@ -16,6 +16,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 import { auth } from '../firebase/config';
 import { onAuthStateChanged } from 'firebase/auth';
 import { getEmployeeProfile, getAdminProfile, getStaffProfile } from '../services/authService';
+import { resolveEffectivePortalType } from '../utils/portalUtils';
 import log from '../utils/logger';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -23,18 +24,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [loading, setLoading] = useState(true);
     const sessionLockRef = useRef(false);
     const hadAuthenticatedUserRef = useRef(false);
-
-    const resolveEffectivePortalType = (): string | null => {
-        if (typeof window === 'undefined') return localStorage.getItem('portalType');
-        const host = window.location.hostname.toLowerCase();
-        if (host.startsWith('admin.')) return 'management';
-        if (host.startsWith('employee.')) return 'employee';
-        const path = window.location.pathname.toLowerCase();
-        if (path.startsWith('/join') || path.startsWith('/correct-details')) return 'onboarding';
-        if (path.startsWith('/admin')) return 'management';
-        if (path.startsWith('/employee')) return 'employee';
-        return localStorage.getItem('portalType');
-    };
 
     const lockSession = useCallback(() => {
         log.log('AuthContext: Session LOCKED — suppressing profile resolution during login flow');

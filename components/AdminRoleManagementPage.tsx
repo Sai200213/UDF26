@@ -10,9 +10,7 @@ import {
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { updateRoles } from '../src/services/adminService';
-import { refreshStaffClaims } from '../src/services/staffService';
-import { doc, setDoc } from 'firebase/firestore';
-import { db } from '../src/firebase/config';
+import { refreshStaffClaims, updateStaffUserOverridesServer } from '../src/services/staffService';
 
 interface AdminRoleManagementPageProps {
   roles: Role[];
@@ -723,10 +721,11 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     if (editingUserOverrides) {
       const updatedUser = editingUserOverrides;
       try {
-        await setDoc(doc(db, 'staff_accounts', updatedUser.id), {
+        await updateStaffUserOverridesServer({
+          uid: updatedUser.id,
           permissionOverrides: updatedUser.permissionOverrides || {},
           allowedPrefillFieldIds: updatedUser.allowedPrefillFieldIds || []
-        }, { mergeFields: ['permissionOverrides', 'allowedPrefillFieldIds'] });
+        });
         await refreshStaffClaims(updatedUser.id);
         setStaffUsers(prev => prev.map(s => s.id === updatedUser.id ? updatedUser : s));
         onNotify(`Permission overrides updated for ${updatedUser.name} and saved to server.`, 'success');

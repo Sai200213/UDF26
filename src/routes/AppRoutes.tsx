@@ -224,7 +224,7 @@ const AppRoutes: React.FC<AppRoutesProps> = (props) => {
                 <Routes>
                     <Route path="/" element={
                         props.authUser && props.authUser.type === UserType.EMPLOYEE ? (
-                            <Navigate to="/dashboard" replace />
+                            <Navigate to={getSafeRedirectUrl(new URLSearchParams(window.location.search).get('redirect'))} replace />
                         ) : (
                             renderEmployeeLogin()
                         )

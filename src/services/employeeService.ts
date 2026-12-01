@@ -35,23 +35,12 @@ import {
 import { getApplicantName, getApplicantEmail, getApplicantPhone, getApplicantAadhaar, getApplicantPAN, getApplicantUAN } from '../../utils/formDataHelper';
 import { checkEmailUniquenessGlobal } from './authService';
 import { v4 as uuidv4 } from 'uuid';
-import {
-    uploadToDrive, moveEmployeeFolder, renameEmployeeFolder,
-    permanentDeleteEmployeeFolder, moveEmployeeFolderToRecycleBin,
-    restoreEmployeeFolderFromRecycleBin, syncFolderInDrive,
-    submitToGoogleForm, createEmployeeFolder, copyFolderContents, copySpecificSubfolders,
-    approveEmployeeFolder
-} from './driveService';
+import { renameEmployeeFolder, createEmployeeFolder, approveEmployeeFolder } from './driveService';
 import { uploadSubmissionDocument, deleteStorageFolder, deleteStorageFile, moveStorageFiles, uploadEmployeeDocument, getSecureBlob } from './storageService';
 import { logSystemAction } from './auditService';
 
-// Re-export for backward compatibility
-export {
-    uploadToDrive, moveEmployeeFolder, renameEmployeeFolder,
-    createEmployeeFolder, copyFolderContents,
-    permanentDeleteEmployeeFolder, moveEmployeeFolderToRecycleBin,
-    restoreEmployeeFolderFromRecycleBin, syncFolderInDrive
-};
+// Re-export real server-managed Drive helpers for backward compatibility
+export { renameEmployeeFolder, createEmployeeFolder };
 
 // Collection References
 const SUBMISSIONS_COLLECTION = 'onboarding_submissions';
@@ -2591,10 +2580,6 @@ export const softDeleteSubmission = async (submissionId: string) => {
             ? data.employeeId
             : submissionId;
 
-        const folderName = data.driveFolderName;
-        log.log(`Moving Drive folder(${currentUniqueId} - ${applicantName}) to Recycle Bin...`);
-        await moveEmployeeFolderToRecycleBin(applicantName, currentUniqueId, folderName);
-
         // 2. If it's an approved employee, soft delete the employee record too
         const resolvedEmp = (await resolveEmployeeDoc(submissionId)) || (data.employeeId ? await resolveEmployeeDoc(data.employeeId) : null);
         if (resolvedEmp) {
@@ -2680,13 +2665,6 @@ export const softDeleteEmployee = async (identifier: string) => {
                 status: 'Deleted'
             });
         }
-
-        // Move Drive folder to Recycle Bin
-        try {
-            await moveEmployeeFolderToRecycleBin(name, empId, empData.driveFolderName);
-        } catch (driveErr) {
-            console.warn("[DRIVE_WARN] Could not move Drive folder to Recycle Bin:", driveErr);
-        }
         // Option A (UDF-AUD-38): Deleted employees stay solely in Master Employee List -> Recycle Bin (employees.deletedAt) so restore/purge remain single-source-of-truth.
     } else {
         // Fallback: Check if it is a pending submission
@@ -2748,17 +2726,6 @@ export const restoreEmployee = async (targetId: string) => {
             deletedAt: deleteField(),
             status: subData.employeeId ? SubmissionStatus.APPROVED : 'Pending Review'
         });
-
-        // 4. Restore Drive folder only for non-relieved active employees (UDF-AUD-214)
-        if (!wasRelieved) {
-            const applicantName = subData.applicantName || getApplicantName(subData.formData, subData.originalFormSections) || 'Unknown';
-            const driveUniqueId = empId || subData.employeeId || targetId;
-            try {
-                await restoreEmployeeFolderFromRecycleBin(applicantName, driveUniqueId, subData.driveFolderName);
-            } catch (driveErr) {
-                console.warn("[DRIVE_WARN] Could not restore Drive folder from Recycle Bin:", driveErr);
-            }
-        }
     }
 
     // 5. Remove any legacy duplicate entries in universal recycle_bin for this restored employee (UDF-AUD-38)
@@ -2847,14 +2814,11 @@ export const relieveEmployee = async (
         await batch.commit();
     }
 
-    const folderName = empData?.driveFolderName;
     const applicantName = empData?.applicantName ||
         (empData?.profileData?.personalDetails?.fullName) ||
         'Unknown';
 
     log.log(`Relieving employee ${employeeId} (${applicantName}) on ${relievingDate}. Reason: ${relievingReason}`);
-    // Move to "Relieved Employees" folder in Drive (UDF-AUD-198)
-    await moveEmployeeFolder(applicantName, employeeId, 'relieve_employee', folderName);
 };
 
 // Set Employee Notice Period on Approved Future Resignation
@@ -2954,19 +2918,13 @@ export const rejoinEmployee = async (
                 try {
                     await createEmployeeFolder(applicantName, cleanNewId);
                     log.log(`Created Drive folder for ${cleanNewId}`);
-                    if (foldersToCopy.length > 0 && empData.driveFolderName) {
-                        await copySpecificSubfolders(empData.driveFolderName, newFolderName!, foldersToCopy);
-                        log.log("Documents copied successfully.");
-                    }
                 } catch (driveErr) {
-                    console.error("Failed to create/copy Drive folder for new ID:", driveErr);
+                    console.error("Failed to create Drive folder for new ID:", driveErr);
                 }
             })();
             log.log(`Re-hired employee ${employeeId} as ${cleanNewId}. Created new record.`);
         } else {
-            const folderName = empData?.driveFolderName;
             log.log(`Rejoining employee ${employeeId} (${applicantName}) on ${rejoinDate}. New site: ${siteName}, Designation: ${designation}`);
-            await moveEmployeeFolder(applicantName, employeeId, 'rejoin_employee', folderName);
         }
         return;
     } catch (serverErr: any) {
@@ -3055,16 +3013,8 @@ export const rejoinEmployee = async (
             try {
                 await createEmployeeFolder(applicantName, newEmployeeId);
                 log.log(`Created Drive folder for ${newEmployeeId}`);
-
-                // COPY SELECTED FOLDERS
-                if (foldersToCopy.length > 0 && empData.driveFolderName) {
-                    log.log("Copying selected documents from old folder...", foldersToCopy);
-                    // Old folder name is in empData.driveFolderName
-                    await copySpecificSubfolders(empData.driveFolderName, newFolderName, foldersToCopy);
-                    log.log("Documents copied successfully.");
-                }
             } catch (driveErr) {
-                console.error("Failed to create/copy Drive folder for new ID:", driveErr);
+                console.error("Failed to create Drive folder for new ID:", driveErr);
             }
         })();
 
@@ -3132,11 +3082,7 @@ export const rejoinEmployee = async (
         });
     }
 
-    const folderName = empData?.driveFolderName;
-
     log.log(`Rejoining employee ${employeeId} (${applicantName}) on ${rejoinDate}. New site: ${siteName}, Designation: ${designation}`);
-    // Move folder back to Active Employees (UDF-AUD-198)
-    await moveEmployeeFolder(applicantName, employeeId, 'rejoin_employee', folderName);
 };
 
 // --- Multi-Site & Per-Site Lifecycle ---
@@ -3857,16 +3803,7 @@ export const permanentDeleteEmployee = async (
     log.log(`[PERMANENT_DELETE] Deleting employee ${resolvedName} (${resolvedEmpId}), deep=${deep}...`);
 
     if (deep) {
-        // 1. Permanently delete Google Drive folder
-        if (ctx.driveFolderName || (resolvedName && resolvedEmpId)) {
-            try {
-                await permanentDeleteEmployeeFolder(resolvedName, resolvedEmpId, ctx.driveFolderName);
-            } catch (err) {
-                log.error(`Drive deletion failed for ${resolvedEmpId}:`, err);
-            }
-        }
-
-        // 2. Wipe Firebase Storage folder independently
+        // 1. Wipe Firebase Storage folder independently
         try {
             const storageFolders = new Set<string>();
             if (ctx.employeeId) storageFolders.add(`employees/${ctx.employeeId}`);
@@ -4165,18 +4102,6 @@ export const bulkSoftDeleteSubmissions = async (ids: string[]) => {
                 status: 'Deleted'
             });
 
-            const applicantName = sub.applicantName || getApplicantName(sub.formData, sub.originalFormSections) || 'Unknown';
-            const currentUniqueId = sub.employeeId && !isPortalId(sub.employeeId)
-                ? sub.employeeId
-                : sub.id;
-
-            // Trigger Drive movement (async, we don't strictly wait to speed up, but a Promise.all would be safer)
-            // For bulk, let's fire and forget Drive moves to keep the UI responsive, or use Promise.all.
-            // Using Promise.all is better for reliability.
-            moveEmployeeFolderToRecycleBin(applicantName, currentUniqueId, sub.driveFolderName).catch(err => {
-                log.error(`Bulk Drive Move Error for ${sub.id}: `, err);
-            });
-
             // 3. If an associated employee record exists (either by sub.employeeId or sub.id), soft-delete it too
             const matchedEmpDocId = (sub.employeeId && existingEmployeeIds.has(sub.employeeId))
                 ? sub.employeeId
@@ -4237,21 +4162,7 @@ export const bulkPermanentDeleteSubmissions = async (ids: string[]) => {
 
     for (const sub of submissions) {
         try {
-            const applicantName = getApplicantName(sub.formData, sub.originalFormSections) || 'Unknown';
-            const currentUniqueId = sub.employeeId && !isPortalId(sub.employeeId)
-                ? sub.employeeId
-                : sub.id;
-
-            // 1. Delete Drive Folder (AWAIT this for reliability in bulk)
-            try {
-                await permanentDeleteEmployeeFolder(applicantName, currentUniqueId, sub.driveFolderName);
-            } catch (err) {
-                log.error(`Bulk Drive Permanent Delete Error for ${sub.id}: `, err);
-                results.errors.push(`${sub.id}: Drive delete failed, skipping database delete.`);
-                continue; // Skip the rest of this item to prevent orphaned files
-            }
-
-            // 1.5. Wipe Firebase Storage folder independently
+            // 1. Wipe Firebase Storage folder independently
             try {
                 await deleteStorageFolder(`onboarding/${sub.id}`);
                 if (sub.linkedUid) {
@@ -4484,13 +4395,7 @@ export const purgeEmployeesCollection = async () => {
             // 1. Cascading sweep for EVERY employee (Wipe traces)
             await deleteAssociatedRecords(empId);
 
-            // 2. Drive Cleanup
-            const empData = docSnap.data() as any;
-            const employeeName = empData.applicantName || 'Unknown';
-            const folderName = empData.driveFolderName;
-            permanentDeleteEmployeeFolder(employeeName, empId, folderName).catch(e => log.error("Purge Drive Error:", e));
-
-            // 3. Main Doc Delete
+            // 2. Main Doc Delete
             await deleteDoc(docSnap.ref);
         }));
     }
@@ -4814,8 +4719,8 @@ export const getEmployeeTimeline = async (employeeId: string): Promise<TimelineE
     // 7. Fetch Leave Requests across all related IDs (including uid field - UDF-AUD-211)
     try {
         const leavePromises = relatedIds.flatMap(rid => [
-            getDocs(query(collection(db, LEAVE_REQ_COL), where('employeeId', '==', rid))).catch(() => ({ forEach: () => {} } as any)),
-            getDocs(query(collection(db, LEAVE_REQ_COL), where('uid', '==', rid))).catch(() => ({ forEach: () => {} } as any))
+            getDocs(query(collection(db, LEAVE_REQ_COL), where('employeeId', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any)),
+            getDocs(query(collection(db, LEAVE_REQ_COL), where('uid', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any))
         ]);
         const leaveSnaps = await Promise.all(leavePromises);
         const seenLeaveIds = new Set<string>();
@@ -4841,9 +4746,9 @@ export const getEmployeeTimeline = async (employeeId: string): Promise<TimelineE
     // 8. Fetch Disciplinary Actions across all related IDs (including uid and targetUserId - UDF-AUD-211)
     try {
         const discPromises = relatedIds.flatMap(rid => [
-            getDocs(query(collection(db, 'disciplinary_actions'), where('employeeId', '==', rid))).catch(() => ({ forEach: () => {} } as any)),
-            getDocs(query(collection(db, 'disciplinary_actions'), where('uid', '==', rid))).catch(() => ({ forEach: () => {} } as any)),
-            getDocs(query(collection(db, 'disciplinary_actions'), where('targetUserId', '==', rid))).catch(() => ({ forEach: () => {} } as any))
+            getDocs(query(collection(db, 'disciplinary_actions'), where('employeeId', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any)),
+            getDocs(query(collection(db, 'disciplinary_actions'), where('uid', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any)),
+            getDocs(query(collection(db, 'disciplinary_actions'), where('targetUserId', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any))
         ]);
         const discSnaps = await Promise.all(discPromises);
         const seenDiscIds = new Set<string>();
@@ -4869,8 +4774,8 @@ export const getEmployeeTimeline = async (employeeId: string): Promise<TimelineE
     try {
         const corrPromises: Promise<any>[] = [];
         relatedIds.forEach(rid => {
-            corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('targetId', '==', rid))).catch(() => ({ forEach: () => {} } as any)));
-            corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('submissionId', '==', rid))).catch(() => ({ forEach: () => {} } as any)));
+            corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('targetId', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any)));
+            corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('submissionId', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any)));
         });
         const corrSnaps = await Promise.all(corrPromises);
         const seenCorrIds = new Set<string>();
@@ -4903,8 +4808,8 @@ export const getEmployeeTimeline = async (employeeId: string): Promise<TimelineE
     // 9.5. Fetch Account Updates & Resignations across all related IDs (UDF-AUD-92)
     try {
         const [updateSnaps, resigSnaps] = await Promise.all([
-            Promise.all(relatedIds.map(rid => getDocs(query(collection(db, 'account_updates'), where('employeeId', '==', rid))).catch(() => ({ forEach: () => {} } as any)))),
-            Promise.all(relatedIds.map(rid => getDocs(query(collection(db, 'resignations'), where('employeeId', '==', rid))).catch(() => ({ forEach: () => {} } as any))))
+            Promise.all(relatedIds.map(rid => getDocs(query(collection(db, 'account_updates'), where('employeeId', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any)))),
+            Promise.all(relatedIds.map(rid => getDocs(query(collection(db, 'resignations'), where('employeeId', '==', rid), limit(100))).catch(() => ({ forEach: () => {} } as any))))
         ]);
 
         const seenUpdateIds = new Set<string>();

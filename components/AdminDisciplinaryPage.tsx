@@ -10,10 +10,11 @@ import { Gavel, AlertTriangle, Info, Plus, Search, Shield, Trash2, Loader2 } fro
 import { getApplicantName } from '../utils/formDataHelper';
 import { getEmployeeLookupMap } from '../src/services/employeeService';
 import SecureDocumentLink from '../src/components/common/SecureDocumentLink';
+import { useData } from '../src/contexts/DataContext';
 
 interface AdminDisciplinaryPageProps {
   disciplinaryActions: DisciplinaryAction[];
-  onAddDiscipline: (actionData: Omit<DisciplinaryAction, 'id' | 'filedBy' | 'filedByRoleId'>) => void;
+  onAddDiscipline: (actionData: Omit<DisciplinaryAction, 'id' | 'filedBy' | 'filedByRoleId'>) => Promise<void> | void;
   submittedForms?: SubmittedFormData[];
   formSections: FormSection[];
   userRole?: Role;
@@ -27,10 +28,12 @@ interface AdminDisciplinaryPageProps {
 const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
   disciplinaryActions, onAddDiscipline, onDeleteDiscipline, formSections, userRole, isSuperAdmin, sites, authUser, allowedSiteIds
 }) => {
+  const { isSitesLoaded, isRolesLoaded } = useData();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [employeeLookup, setEmployeeLookup] = useState<Record<string, { name: string, siteName: string }>>({});
+  const [employeeLookup, setEmployeeLookup] = useState<Record<string, { name: string, siteName: string, siteId?: string }>>({});
   const [isLookupLoading, setIsLookupLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Form State
   const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
@@ -54,22 +57,33 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
     hasPermission(Permission.DISCIPLINE_MANAGE) ||
     hasPermission(Permission.MANAGE_DISCIPLINE);
 
-  // Load employee lookup for site filtering and dropdown
+  const hasDisciplineScopeAll = isSuperAdmin || hasPermission(Permission.DISCIPLINE_VIEW_SCOPE_ALL);
+  const canDeleteDiscipline = isSuperAdmin || hasPermission(Permission.DISCIPLINE_DELETE);
+
+  // Load employee lookup only once sites and roles are ready, using live Form Builder sections (UDF-AUD-287)
   React.useEffect(() => {
+    if (!isSitesLoaded || !isRolesLoaded) return;
+    let cancelled = false;
     const fetchLookup = async () => {
       setIsLookupLoading(true);
       try {
         const { defaultFormSections } = await import('../src/constants/defaults');
-        const map = await getEmployeeLookupMap(defaultFormSections, allowedSiteIds);
-        setEmployeeLookup(map);
+        const activeSections = formSections && formSections.length > 0 ? formSections : defaultFormSections;
+        const map = await getEmployeeLookupMap(activeSections, allowedSiteIds);
+        if (!cancelled) {
+          setEmployeeLookup(map);
+        }
       } catch (err) {
         console.error("Error fetching employee lookup:", err);
       } finally {
-        setIsLookupLoading(false);
+        if (!cancelled) {
+          setIsLookupLoading(false);
+        }
       }
     };
     fetchLookup();
-  }, [allowedSiteIds]);
+    return () => { cancelled = true; };
+  }, [formSections, allowedSiteIds, isSitesLoaded, isRolesLoaded]);
 
   const approvedEmployeesLookup = Object.entries(employeeLookup).map(([id, info]: [string, any]) => ({
     employeeId: id,
@@ -77,34 +91,53 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
     siteName: info.siteName
   }));
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    if (!isSitesLoaded || !isRolesLoaded || isLookupLoading) {
+      setFormError("Please wait until employee and site lists finish loading.");
+      return;
+    }
     if (!selectedEmployeeId || !description.trim()) {
       setFormError("Please select an employee and provide a description.");
       return;
     }
 
     const empInfo = employeeLookup[selectedEmployeeId];
-    const employeeName = empInfo ? empInfo.name : 'Unknown';
-    const siteId = (empInfo as any)?.siteId || '';
+    if (!empInfo) {
+      setFormError("Selected employee could not be verified. Please re-select from the list.");
+      return;
+    }
+    const employeeName = empInfo.name || 'Unknown';
+    const siteId = (empInfo as any).siteId || '';
+    if (!isSuperAdmin && !hasDisciplineScopeAll && !siteId) {
+      setFormError("Employee branch/site is not resolved yet. Please refresh and retry.");
+      return;
+    }
 
-    onAddDiscipline({
-      employeeId: selectedEmployeeId,
-      employeeName,
-      actionType,
-      date: incidentDate,
-      description,
-      siteId,
-      document: supportingDoc || null as any
-    });
+    setIsSubmitting(true);
+    try {
+      await onAddDiscipline({
+        employeeId: selectedEmployeeId,
+        employeeName,
+        actionType,
+        date: incidentDate,
+        description,
+        siteId,
+        document: supportingDoc || null as any
+      });
 
-    setIsModalOpen(false);
-    // Reset Form
-    setSelectedEmployeeId('');
-    setActionType(DisciplinaryActionType.VERBAL_WARNING);
-    setDescription('');
-    setSupportingDoc(null);
+      setIsModalOpen(false);
+      // Reset Form
+      setSelectedEmployeeId('');
+      setActionType(DisciplinaryActionType.VERBAL_WARNING);
+      setDescription('');
+      setSupportingDoc(null);
+    } catch (err: any) {
+      setFormError(err?.message || "Failed to save disciplinary action. Please retry.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const getSeverityColor = (type: DisciplinaryActionType) => {
@@ -118,8 +151,7 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
     }
   };
 
-  const hasDisciplineScopeAll = isSuperAdmin || hasPermission(Permission.DISCIPLINE_VIEW_SCOPE_ALL);
-  const canDeleteDiscipline = isSuperAdmin || hasPermission(Permission.DISCIPLINE_DELETE);
+  const isFormReady = isSitesLoaded && isRolesLoaded && !isLookupLoading;
 
   const filteredActions = disciplinaryActions.filter(action => {
     if (!hasDisciplineScopeAll) {
@@ -253,12 +285,12 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
               value={selectedEmployeeId}
               onChange={e => setSelectedEmployeeId(e.target.value)}
               required
-              disabled={isLookupLoading}
+              disabled={!isFormReady || isSubmitting}
             >
-              <option value="">{isLookupLoading ? "Loading employees..." : "-- Choose Employee --"}</option>
+              <option value="">{!isFormReady ? "Loading employees & sites..." : "-- Choose Employee --"}</option>
               {approvedEmployeesLookup.map(emp => (
                 <option key={emp.employeeId} value={emp.employeeId || ''}>
-                  {emp.applicantName} ({emp.employeeId})
+                  {emp.applicantName} ({emp.employeeId}){emp.siteName ? ` — ${emp.siteName}` : ''}
                 </option>
               ))}
             </Select>
@@ -307,8 +339,10 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
             {supportingDoc && <p className="text-sm text-gray-600">Selected: {supportingDoc.name}</p>}
 
             <div className="pt-4 flex justify-end space-x-2 border-t border-gray-100 mt-4">
-              <Button variant="secondary" onClick={() => setIsModalOpen(false)}>Cancel</Button>
-              <Button type="submit" variant="danger">Log Action</Button>
+              <Button variant="secondary" disabled={isSubmitting} onClick={() => setIsModalOpen(false)}>Cancel</Button>
+              <Button type="submit" variant="danger" disabled={!isFormReady || !selectedEmployeeId || isSubmitting}>
+                {isSubmitting ? 'Saving...' : 'Log Action'}
+              </Button>
             </div>
           </form>
         </Modal>

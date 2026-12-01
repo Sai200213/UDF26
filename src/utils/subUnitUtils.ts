@@ -25,51 +25,46 @@ const normalizeLocationInput = (input: string): { full: string; compounded: stri
     return { full: normalized, compounded: null };
 };
 
-// Resolve sub-unit name to parent site (active only — UDF-AUD-147)
+// Resolve sub-unit name to parent site (active only, unambiguous — UDF-AUD-147, UDF-AUD-350)
 export const findSiteBySubUnitName = (sites: Site[], subUnitName: string): Site | null => {
     const normalized = String(subUnitName || '').toLowerCase().trim();
+    if (!normalized) return null;
+    let matchedSite: Site | null = null;
     for (const site of sites) {
         if (!isSiteActive(site)) continue;
         if (site.subUnits?.some(u => isSubUnitActive(u) && u.name.toLowerCase().trim() === normalized)) {
-            return site;
+            if (matchedSite && matchedSite.id !== site.id) return null; // Ambiguous across sites
+            matchedSite = site;
         }
     }
-    return null;
+    return matchedSite;
 };
 
-// Resolve unit code to parent site (active only — UDF-AUD-147)
+// Resolve unit code to parent site (active only, unambiguous — UDF-AUD-147, UDF-AUD-350)
 export const findSiteByUnitCode = (sites: Site[], unitCode: string): Site | null => {
     const normalized = String(unitCode || '').toLowerCase().trim();
+    if (!normalized) return null;
+    let matchedSite: Site | null = null;
     for (const site of sites) {
         if (!isSiteActive(site)) continue;
         if (site.subUnits?.some(u => isSubUnitActive(u) && u.code?.toLowerCase().trim() === normalized)) {
-            return site;
+            if (matchedSite && matchedSite.id !== site.id) return null; // Ambiguous across sites
+            matchedSite = site;
         }
     }
-    return null;
+    return matchedSite;
 };
 
-// Find sub-unit by name, code, or compounded site::subunit (active only — UDF-AUD-147)
+// Find sub-unit by unambiguous name/code or compounded site::subunit (active only — UDF-AUD-147, UDF-AUD-350)
 export const findSubUnit = (sites: Site[], identifier: string): { site: Site, subUnit: SubUnit } | null => {
     const { full, compounded } = normalizeLocationInput(identifier);
-    for (const site of sites) {
-        if (!isSiteActive(site)) continue;
-        const siteKey = (site.name || '').toLowerCase().trim();
-        for (const subUnit of site.subUnits || []) {
-            if (!isSubUnitActive(subUnit)) continue;
-            const subNameKey = subUnit.name.toLowerCase().trim();
-            const codeKey = subUnit.code?.toLowerCase().trim();
-            if (compounded) {
-                if (`${siteKey}::${subNameKey}` === compounded || (codeKey && `${siteKey}::${codeKey}` === compounded)) {
-                    return { site, subUnit };
-                }
-            }
-            if (subNameKey === full || codeKey === full) {
-                return { site, subUnit };
-            }
-        }
+    if (!full && !compounded) return null;
+    const lookup = buildSubUnitLookupMap(sites);
+    if (compounded) {
+        const exact = lookup.get(compounded);
+        if (exact) return exact;
     }
-    return null;
+    return lookup.get(full) || null;
 };
 
 // Get full lookup map: site::subUnit and unambiguous flat subUnitName/code -> { site, subUnit }

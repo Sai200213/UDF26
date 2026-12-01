@@ -128,7 +128,7 @@ interface AdminReviewSubmissionsPageProps {
   authUser: User | null;
   onRevert?: (submissionId: string, level: number, comments?: string) => void;
   onDelete?: (submissionId: string) => void;
-  onUpdateId?: (submissionId: string, oldId: string, newId: string) => void;
+  onUpdateId?: (submissionId: string, oldId: string, newId: string) => Promise<boolean> | void;
   roles?: Role[];
   allowedSiteIds?: string[];
   onUpdateComment?: (submissionId: string, historyIndex: number, newComment: string) => Promise<void>;

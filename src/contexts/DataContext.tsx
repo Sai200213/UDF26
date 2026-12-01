@@ -42,6 +42,7 @@ import {
     subscribeToPortalConfig
 } from '../services/adminService';
 import { useAuth } from '../context/AuthContext';
+import { resolveEffectivePortalType } from '../utils/portalUtils';
 import {
     Role,
     StaffUser,
@@ -164,149 +165,6 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         pendingResignations: 0
     });
 
-    // Session Caching & On-Demand Subscription Manager (Phase 2 & 3)
-    const subscribedModulesRef = useRef<Set<string>>(new Set());
-    const dynamicUnsubsRef = useRef<(() => void)[]>([]);
-
-    const ensureModuleSubscribed = useCallback((moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'DISCIPLINE' | 'RESIGNATIONS' | 'DRAFTS') => {
-        if (!user || (user as any).type !== 'Admin') return;
-        if (subscribedModulesRef.current.has(moduleId)) return;
-        subscribedModulesRef.current.add(moduleId);
-
-        log.log(`[DataContext] On-demand subscribing to module: ${moduleId}`);
-
-        if (moduleId === 'LEAVES') {
-            const unsub = subscribeToLeaveRequests((reqs) => {
-                log.log(`[DataContext] Received ${reqs.length} leave requests (on-demand)`);
-                setLeaveRequests(reqs);
-            });
-            dynamicUnsubsRef.current.push(unsub);
-        } else if (moduleId === 'ACCOUNT_UPDATES') {
-            const unsub = subscribeToAccountUpdates((reqs) => {
-                log.log(`[DataContext] Received ${reqs.length} account updates (on-demand)`);
-                setAccountUpdateRequests(reqs);
-            });
-            dynamicUnsubsRef.current.push(unsub);
-        } else if (moduleId === 'DISCIPLINE') {
-            const unsub = subscribeToDisciplinaryActions((actions) => {
-                log.log(`[DataContext] Received ${actions.length} disciplinary actions (on-demand)`);
-                setDisciplinaryActions(actions);
-            });
-            dynamicUnsubsRef.current.push(unsub);
-        } else if (moduleId === 'RESIGNATIONS') {
-            const unsub = subscribeToResignationRequests((reqs) => {
-                log.log(`[DataContext] Received ${reqs.length} resignations (on-demand)`);
-                setResignationRequests(reqs);
-            });
-            dynamicUnsubsRef.current.push(unsub);
-        } else if (moduleId === 'DRAFTS') {
-            const unsub = subscribeToDrafts((drafts) => {
-                log.log(`[DataContext] Received ${drafts.length} drafts (on-demand)`);
-                setDrafts(drafts);
-            });
-            dynamicUnsubsRef.current.push(unsub);
-        }
-    }, [user]);
-
-    useEffect(() => {
-        return () => {
-            subscribedModulesRef.current.clear();
-            dynamicUnsubsRef.current.forEach(u => u());
-            dynamicUnsubsRef.current = [];
-        };
-    }, [user?.id]);
-
-    const [dashboardAnalytics, setDashboardAnalytics] = useState<DashboardAnalytics | null>(null);
-
-    const leaveBalances = useMemo<LeaveBalance[]>(() => {
-        if (!employees || employees.length === 0) return [];
-        return employees.map(emp => {
-            const validIds = [emp.id, emp.employeeId, (emp as any).portalId, (emp as any).submissionId, (emp as any).uid].filter(Boolean);
-            const empLeaves = leaveRequests.filter(r => validIds.includes(r.employeeId) && r.status === 'Approved');
-            
-            const policyBalances: Record<string, { total: number; used: number }> = {};
-            const hasExplicitBalance: Record<string, boolean> = {};
-
-            if (leavePolicy && leavePolicy.leaveTypes) {
-                leavePolicy.leaveTypes.forEach(lt => {
-                    const keyMap: Record<string, string> = {
-                        'Casual Leave': 'casual',
-                        'Sick Leave': 'sick',
-                        'Earned Leave': 'earned',
-                        'Privilege Leave': 'privilege'
-                    };
-                    const shortKey = keyMap[lt.label] || lt.typeId.toLowerCase();
-                    const hasStored = emp.leaveBalance?.[shortKey] !== undefined && emp.leaveBalance?.[shortKey] !== null;
-                    hasExplicitBalance[lt.label] = hasStored;
-                    if (lt.typeId) hasExplicitBalance[lt.typeId] = hasStored;
-                    const rawStored = hasStored ? Number(emp.leaveBalance[shortKey]) : lt.defaultQuota;
-                    // Handle negative Firestore balances caused by uninitialized FieldValue.increment(-days)
-                    const quota = rawStored < 0 ? Math.max(0, lt.defaultQuota + rawStored) : Math.max(0, rawStored);
-                    hasExplicitBalance[lt.label] = hasStored && rawStored >= 0;
-                    if (lt.typeId) hasExplicitBalance[lt.typeId] = hasStored && rawStored >= 0;
-
-                    policyBalances[lt.label] = {
-                        total: rawStored < 0 ? lt.defaultQuota : quota,
-                        used: rawStored < 0 ? Math.min(lt.defaultQuota, -rawStored) : 0
-                    };
-                    if (lt.typeId && lt.typeId !== lt.label) {
-                        policyBalances[lt.typeId] = {
-                            total: rawStored < 0 ? lt.defaultQuota : quota,
-                            used: rawStored < 0 ? Math.min(lt.defaultQuota, -rawStored) : 0
-                        };
-                    }
-                });
-            }
-
-            empLeaves.forEach(req => {
-                const leaveKey = req.leaveType;
-                const matchedType = leavePolicy?.leaveTypes?.find(lt => lt.typeId === leaveKey || lt.label === leaveKey);
-                const keysToUpdate = new Set<string>();
-                if (matchedType) {
-                    keysToUpdate.add(matchedType.label);
-                    if (matchedType.typeId) keysToUpdate.add(matchedType.typeId);
-                } else {
-                    keysToUpdate.add(leaveKey);
-                }
-                const [sY, sM, sD] = req.startDate.split('-').map(Number);
-                const [eY, eM, eD] = req.endDate.split('-').map(Number);
-                const startUTC = Date.UTC(sY, sM - 1, sD);
-                const endUTC = Date.UTC(eY, eM - 1, eD);
-                const days = Math.round((endUTC - startUTC) / (1000 * 3600 * 24)) + 1;
-                const usedDays = Math.max(0, days);
-
-                keysToUpdate.forEach(k => {
-                    if (!policyBalances[k]) {
-                        policyBalances[k] = { total: 0, used: 0 };
-                    }
-                    policyBalances[k].used += usedDays;
-                });
-            });
-
-            // IMP-4: If emp.leaveBalance stored the remaining balance in Firestore,
-            // total entitlement is (remaining + used), so that (total - used) in UI equals remaining.
-            // If emp.leaveBalance was NOT stored, quota is already the total default entitlement.
-            Object.keys(policyBalances).forEach(label => {
-                if (hasExplicitBalance[label]) {
-                    policyBalances[label].total = policyBalances[label].total + policyBalances[label].used;
-                }
-            });
-
-            return {
-                employeeId: emp.employeeId || emp.id,
-                portalId: (emp as any).portalId || emp.id,
-                id: emp.id,
-                uid: (emp as any).uid || (emp as any).linkedUid || null,
-                year: new Date().getFullYear(),
-                balances: policyBalances
-            };
-        });
-    }, [employees, leaveRequests, leavePolicy]);
-
-    const setLeaveBalances = useCallback((val: any) => {
-        setLeaveBalancesRaw(val);
-    }, []);
-
     const userRoleObj = useMemo(() => {
         if (!user) return undefined;
         return roles.find(r => r.id === (user as any)?.roleId);
@@ -345,6 +203,148 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         return Array.from(new Set([...managed, ...supervised]));
     }, [user, staffUsers, sites, isSuperAdmin, userRoleObj]);
+
+    // Session Caching & On-Demand Subscription Manager (Phase 2 & 3)
+    const subscribedModulesRef = useRef<Set<string>>(new Set());
+    const dynamicUnsubsRef = useRef<(() => void)[]>([]);
+
+    const ensureModuleSubscribed = useCallback((moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'DISCIPLINE' | 'RESIGNATIONS' | 'DRAFTS') => {
+        if (!user || (user as any).type !== 'Admin') return;
+        if (subscribedModulesRef.current.has(moduleId)) return;
+        subscribedModulesRef.current.add(moduleId);
+
+        log.log(`[DataContext] On-demand subscribing to module: ${moduleId}`);
+
+        if (moduleId === 'LEAVES') {
+            const hasLeaveGlobal = isSuperAdmin ||
+                hasPermission(Permission.LEAVES_VIEW_SCOPE_ALL) ||
+                hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL) ||
+                hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) ||
+                hasPermission(Permission.MANAGE_SITES) ||
+                hasPermission('MANAGE_ALL_SITES' as Permission);
+            const unsub = subscribeToLeaveRequests((reqs) => {
+                log.log(`[DataContext] Received ${reqs.length} pending leave requests (on-demand)`);
+                setLeaveRequests(reqs);
+            }, hasLeaveGlobal ? undefined : staffAssignedSiteIds);
+            dynamicUnsubsRef.current.push(unsub);
+        } else if (moduleId === 'ACCOUNT_UPDATES') {
+            const hasUpdateGlobal = isSuperAdmin ||
+                hasPermission(Permission.ACCOUNT_UPDATES_VIEW_SCOPE_ALL) ||
+                hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL) ||
+                hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) ||
+                hasPermission(Permission.MANAGE_SITES) ||
+                hasPermission('MANAGE_ALL_SITES' as Permission);
+            const unsub = subscribeToAccountUpdates((reqs) => {
+                log.log(`[DataContext] Received ${reqs.length} pending account updates (on-demand)`);
+                setAccountUpdateRequests(reqs);
+            }, hasUpdateGlobal ? undefined : staffAssignedSiteIds);
+            dynamicUnsubsRef.current.push(unsub);
+        } else if (moduleId === 'DISCIPLINE') {
+            const unsub = subscribeToDisciplinaryActions((actions) => {
+                log.log(`[DataContext] Received ${actions.length} disciplinary actions (on-demand)`);
+                setDisciplinaryActions(actions);
+            });
+            dynamicUnsubsRef.current.push(unsub);
+        } else if (moduleId === 'RESIGNATIONS') {
+            const unsub = subscribeToResignationRequests((reqs) => {
+                log.log(`[DataContext] Received ${reqs.length} resignations (on-demand)`);
+                setResignationRequests(reqs);
+            });
+            dynamicUnsubsRef.current.push(unsub);
+        } else if (moduleId === 'DRAFTS') {
+            const unsub = subscribeToDrafts((drafts) => {
+                log.log(`[DataContext] Received ${drafts.length} drafts (on-demand)`);
+                setDrafts(drafts);
+            });
+            dynamicUnsubsRef.current.push(unsub);
+        }
+    }, [user, isSuperAdmin, hasPermission, staffAssignedSiteIds]);
+
+    useEffect(() => {
+        return () => {
+            subscribedModulesRef.current.clear();
+            dynamicUnsubsRef.current.forEach(u => u());
+            dynamicUnsubsRef.current = [];
+        };
+    }, [user?.id]);
+
+    const [dashboardAnalytics, setDashboardAnalytics] = useState<DashboardAnalytics | null>(null);
+
+    const leaveBalances = useMemo<LeaveBalance[]>(() => {
+        if (!employees || employees.length === 0) return [];
+        return employees.map(emp => {
+            const validIds = [emp.id, emp.employeeId, (emp as any).portalId, (emp as any).submissionId, (emp as any).uid].filter(Boolean);
+            const empLeaves = leaveRequests.filter(r => validIds.includes(r.employeeId) && r.status === 'Approved');
+            
+            const policyBalances: Record<string, { total: number; used: number }> = {};
+            const hasExplicitBalance: Record<string, boolean> = {};
+
+            if (leavePolicy && leavePolicy.leaveTypes) {
+                leavePolicy.leaveTypes.forEach(lt => {
+                    const keyMap: Record<string, string> = {
+                        'Casual Leave': 'casual',
+                        'Sick Leave': 'sick',
+                        'Earned Leave': 'earned',
+                        'Privilege Leave': 'privilege'
+                    };
+                    const shortKey = keyMap[lt.label] || lt.typeId.toLowerCase();
+                    const hasStored = emp.leaveBalance?.[shortKey] !== undefined && emp.leaveBalance?.[shortKey] !== null;
+                    const rawStored = hasStored ? Number(emp.leaveBalance[shortKey]) : lt.defaultQuota;
+                    const remaining = rawStored < 0 ? Math.max(0, lt.defaultQuota + rawStored) : Math.max(0, rawStored);
+                    const total = hasStored ? Math.max(lt.defaultQuota, remaining) : lt.defaultQuota;
+                    const used = hasStored ? Math.max(0, total - remaining) : 0;
+
+                    hasExplicitBalance[lt.label] = hasStored;
+                    if (lt.typeId) hasExplicitBalance[lt.typeId] = hasStored;
+
+                    policyBalances[lt.label] = { total, used };
+                    if (lt.typeId && lt.typeId !== lt.label) {
+                        policyBalances[lt.typeId] = { total, used };
+                    }
+                });
+            }
+
+            // Fallback aggregation only when an employee lacks explicit Firestore emp.leaveBalance
+            empLeaves.forEach(req => {
+                const leaveKey = req.leaveType;
+                const matchedType = leavePolicy?.leaveTypes?.find(lt => lt.typeId === leaveKey || lt.label === leaveKey);
+                const keysToUpdate = new Set<string>();
+                if (matchedType) {
+                    keysToUpdate.add(matchedType.label);
+                    if (matchedType.typeId) keysToUpdate.add(matchedType.typeId);
+                } else {
+                    keysToUpdate.add(leaveKey);
+                }
+                const [sY, sM, sD] = req.startDate.split('-').map(Number);
+                const [eY, eM, eD] = req.endDate.split('-').map(Number);
+                const startUTC = Date.UTC(sY, sM - 1, sD);
+                const endUTC = Date.UTC(eY, eM - 1, eD);
+                const days = Math.round((endUTC - startUTC) / (1000 * 3600 * 24)) + 1;
+                const usedDays = Math.max(0, days);
+
+                keysToUpdate.forEach(k => {
+                    if (hasExplicitBalance[k]) return;
+                    if (!policyBalances[k]) {
+                        policyBalances[k] = { total: 0, used: 0 };
+                    }
+                    policyBalances[k].used += usedDays;
+                });
+            });
+
+            return {
+                employeeId: emp.employeeId || emp.id,
+                portalId: (emp as any).portalId || emp.id,
+                id: emp.id,
+                uid: (emp as any).uid || (emp as any).linkedUid || null,
+                year: new Date().getFullYear(),
+                balances: policyBalances
+            };
+        });
+    }, [employees, leaveRequests, leavePolicy]);
+
+    const setLeaveBalances = useCallback((val: any) => {
+        setLeaveBalancesRaw(val);
+    }, []);
 
     const allowedSiteIds = useMemo(() => {
         if (!user) return [];
@@ -492,7 +492,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     // 1. General & Structural Subscriptions (No roles dependency, runs on mount/login)
     useEffect(() => {
-        const portalType = localStorage.getItem('portalType');
+        const portalType = resolveEffectivePortalType();
 
         if (authLoading || !user || portalType === 'onboarding') {
             log.log('[DataContext] Not authenticated, loading, or in Onboarding mode. Skipping general subscriptions.');
@@ -584,7 +584,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         // --- Role Subscriptions (Restricted to authenticated users) ---
         let unsubRoles = () => { };
 
-        if ((user as any).type === 'Admin' && portalType !== 'onboarding') {
+        if ((user as any).type === 'Admin') {
             log.log('[DataContext] Admin/Staff user verified, subscribing to roles data...');
             // Roles (Subscribed to only for Admin/Staff to prevent employee RBAC exposure - UDF-AUD-253)
             unsubRoles = subscribeToRoles((r) => {
@@ -677,7 +677,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     // 2. Permission-Guarded Admin Subscriptions (Depends on roles, refreshes when roles load)
     useEffect(() => {
-        const portalType = localStorage.getItem('portalType');
+        const portalType = resolveEffectivePortalType();
         if (authLoading || !user || portalType === 'onboarding') return;
 
         let unsubLeaves = () => { };

@@ -52,14 +52,12 @@ import {
   subscribeToEmployees,
   updateSubmissionStatus,
   updateEmployeeLeaveBalance,
-  uploadToDrive,
   updateSubmissionEmployeeId,
   revertSubmissionWorkflow, deleteSubmission,
   saveFormDraft, getFormDraft, deleteFormDraft, discardFormDraft,
   softDeleteSubmission, softDeleteEmployee, restoreEmployee,
   subscribeToEmployeeByUid, subscribeToSubmissionsByUid, syncDriveFolder,
   bulkSoftDeleteSubmissions, bulkPermanentDeleteSubmissions,
-  deleteWorkflowRequest, deleteDisciplinaryAction,
   findSubmissionIdByEmployeeId, permanentDeleteEmployee, getEmployeeRecordCounts, checkEmployeeIdExists,
   resolveEmployeeFullContext, EmployeeFullContext,
   relieveEmployee, rejoinEmployee, isPortalId, setEmployeeNoticePeriod
@@ -82,6 +80,8 @@ import {
   submitAccountUpdateRequest, updateAccountUpdateRequest,
   submitResignationRequest, updateResignationRequest, processDueResignations,
   addDisciplinaryAction,
+  deleteDisciplinaryActionServerCall,
+  deleteWorkflowRequestServerCall,
   revertWorkflowRequest
 } from './src/services/requestService';
 import { doc, getDoc, setDoc, updateDoc, onSnapshot, collection, query, where, getDocs, deleteDoc, addDoc, serverTimestamp } from 'firebase/firestore';
@@ -1393,10 +1393,10 @@ const App: React.FC = () => {
       filedBy: authUser.name || 'Admin',
       filedByRoleId: authUser.roleId || 'super-admin'
     };
-    await addDisciplinaryAction(newAction);
-    logSystemAction('CREATE', 'EMPLOYEES', `Issued ${actionData.actionType} to ${actionData.employeeName}.`);
-    sendNotification(actionData.employeeId, `You have received a new disciplinary record: ${actionData.actionType}.`, 'error', AppView.EMPLOYEE_DISCIPLINARY);
-  }, [authUser, logSystemAction, sendNotification]);
+    const savedAction = await addDisciplinaryAction(newAction);
+    setDisciplinaryActions(prev => [savedAction, ...prev.filter(a => a.id !== savedAction.id)]);
+    sendNotification(savedAction.employeeId || actionData.employeeId, `You have received a new disciplinary record: ${savedAction.actionType}.`, 'error', AppView.EMPLOYEE_DISCIPLINARY);
+  }, [authUser, setDisciplinaryActions, sendNotification]);
 
   const handleAdminResignationAction = useCallback(async (requestId: string, newStatus: RequestStatus, adminComments?: string, updatedRelievingDate?: string, isBypass?: boolean) => {
     if (!authUser) return;
@@ -1627,13 +1627,16 @@ const App: React.FC = () => {
   }, [authUser, logSystemAction, submittedForms, workflowConfigs, isSuperAdmin, notifyApprovers, roles, refreshGlobalStats, sites, staffUsers]);
 
   // NEW: ADVANCED MANAGEMENT HANDLERS
-  const handleUpdateSubmissionId = useCallback(async (submissionId: string, oldId: string, newId: string) => {
+  const handleUpdateSubmissionId = useCallback(async (submissionId: string, oldId: string, newId: string): Promise<boolean> => {
+    const normalizedNewId = (newId || '').trim().toUpperCase();
     try {
-      await updateSubmissionEmployeeId(submissionId, oldId, newId);
-      logSystemAction('UPDATE', 'SUBMISSION', `Corrected Employee ID from ${oldId} to ${newId} (Sub: ${submissionId})`);
-      sendNotification(authUser?.id || 'admin', `Employee ID updated to ${newId}.`, 'success');
+      await updateSubmissionEmployeeId(submissionId, oldId, normalizedNewId);
+      logSystemAction('UPDATE', 'SUBMISSION', `Corrected Employee ID from ${oldId} to ${normalizedNewId} (Sub: ${submissionId})`);
+      sendNotification(authUser?.id || 'admin', `Employee ID updated to ${normalizedNewId}.`, 'success');
+      return true;
     } catch (err: any) {
       alert(`Update Failed: ${err.message}`);
+      return false;
     }
   }, [authUser, logSystemAction, sendNotification]);
 
@@ -1926,38 +1929,7 @@ const App: React.FC = () => {
   const handleDeleteWorkflowRequest = useCallback(async (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string) => {
     try {
       if (window.confirm(`PERMANENT DELETE: Are you sure you want to delete this ${moduleId.toLowerCase().replace('_', ' ')} request?`)) {
-        const collMap = {
-          'LEAVES': 'leave_requests',
-          'ACCOUNT_UPDATES': 'account_updates',
-          'RESIGNATIONS': 'resignations'
-        } as const;
-
-        // Item 5: If permanently deleting an approved leave, refund the balance back
-        if (moduleId === 'LEAVES') {
-          let req = leaveRequests.find(r => r.id === requestId);
-          if (!req) {
-            // It might be an approved/rejected leave in historical! Fetch it from Firestore
-            try {
-              const { doc, getDoc } = await import('firebase/firestore');
-              const { db } = await import('./src/firebase/config');
-              const docSnap = await getDoc(doc(db, 'leave_requests', requestId));
-              if (docSnap.exists()) {
-                req = { id: docSnap.id, ...docSnap.data() } as LeaveRequest;
-              }
-            } catch (fetchErr) {
-              console.warn('[handleDeleteWorkflowRequest] Could not fetch leave request for refund:', fetchErr);
-            }
-          }
-          if (req && req.status === RequestStatus.APPROVED && req.startDate && req.endDate) {
-            const [sY, sM, sD] = req.startDate.split('-').map(Number);
-            const [eY, eM, eD] = req.endDate.split('-').map(Number);
-            const daysTaken = Math.round((Date.UTC(eY, eM - 1, eD) - Date.UTC(sY, sM - 1, sD)) / (1000 * 3600 * 24)) + 1;
-            const { updateEmployeeLeaveBalance } = await import('./src/services/employeeService');
-            await updateEmployeeLeaveBalance(req.employeeId, req.leaveType, -daysTaken);
-          }
-        }
-
-        await deleteWorkflowRequest(collMap[moduleId], requestId);
+        const res = await deleteWorkflowRequestServerCall(moduleId, requestId);
 
         switch (moduleId) {
           case 'LEAVES': setLeaveRequests(prev => prev.filter(r => r.id !== requestId)); break;
@@ -1965,28 +1937,27 @@ const App: React.FC = () => {
           case 'RESIGNATIONS': setResignationRequests(prev => prev.filter(r => r.id !== requestId)); break;
         }
 
-        logSystemAction('DELETE', moduleId as any, `Permanently deleted ${moduleId} request ${requestId}`);
-        sendNotification(authUser?.id || 'admin', `${moduleId.replace('_', ' ')} request deleted successfully.`, 'success');
+        const refundNote = res.refundedDays > 0 ? ` (${res.refundedDays} leave day(s) refunded atomically).` : '';
+        sendNotification(authUser?.id || 'admin', `${moduleId.replace('_', ' ')} request deleted successfully.${refundNote}`, 'success');
         refreshGlobalStats();
       }
     } catch (err: any) {
       alert(`Delete Failed: ${err.message}`);
     }
-  }, [authUser, logSystemAction, sendNotification, refreshGlobalStats, leaveRequests, setLeaveRequests, setAccountUpdateRequests, setResignationRequests]);
+  }, [authUser, sendNotification, refreshGlobalStats, setLeaveRequests, setAccountUpdateRequests, setResignationRequests]);
 
   const handleDeleteDisciplinaryAction = useCallback(async (actionId: string) => {
     try {
       if (window.confirm("PERMANENT DELETE: Delete this disciplinary record?")) {
-        await deleteDisciplinaryAction(actionId);
+        await deleteDisciplinaryActionServerCall(actionId);
         setDisciplinaryActions(prev => prev.filter(a => a.id !== actionId));
-        logSystemAction('DELETE', 'EMPLOYEES', `Deleted disciplinary action ${actionId}`);
         sendNotification(authUser?.id || 'admin', `Disciplinary record deleted.`, 'success');
         refreshGlobalStats();
       }
     } catch (err: any) {
       alert(`Delete Failed: ${err.message}`);
     }
-  }, [authUser, logSystemAction, sendNotification, refreshGlobalStats]);
+  }, [authUser, setDisciplinaryActions, sendNotification, refreshGlobalStats]);
 
 
   const handleSaveDraft = useCallback(async (data: any, sectionIndex: number, existingDraftId?: string) => {
@@ -2407,19 +2378,11 @@ const App: React.FC = () => {
     if (!authUser || !employeeData) throw new Error("Not logged in");
 
     try {
-      const name = employeeData.applicantName || authUser.name || 'Unknown';
-      const submissionId = await findSubmissionIdByEmployeeId(authUser.id);
-
-      // PRIMARY: Upload to Firebase Storage
+      // PRIMARY: Upload to Firebase Storage (Drive sync runs server-side via Cloud Functions)
       const url = await uploadSubmissionDocument(
         fieldId,
         file
       );
-
-      // BACKUP: Fire-and-forget Drive copy
-      uploadToDrive(file, name, "Profile Completion", submissionId || authUser.id)
-        .then(() => console.log(`[DRIVE_BACKUP] ✅ ${file.name} backed up`))
-        .catch(err => console.warn(`[DRIVE_BACKUP] ⚠️ ${file.name} backup failed:`, err));
 
       return url;
     } catch (err: any) {

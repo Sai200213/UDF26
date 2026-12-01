@@ -7,11 +7,16 @@ import {
     orderBy,
     onSnapshot,
     limit,
+    startAfter,
+    getDocs,
     serverTimestamp,
     Timestamp,
     deleteDoc,
     updateDoc,
-    where
+    where,
+    QueryConstraint,
+    QueryDocumentSnapshot,
+    DocumentData
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { AuditLogEntry } from '../../types';
@@ -75,47 +80,129 @@ export const logSystemAction = async (
     }
 };
 
-export const subscribeToAuditLogs = (callback: (logs: AuditLogEntry[]) => void, limitCount = 100, filter?: { actorId?: string }) => {
-    // Server-side actor filtering when actorId is specified (UDF-AUD-309)
-    let q = filter?.actorId 
-        ? query(
-            collection(db, AUDIT_LOGS_COLLECTION),
-            where('actorId', '==', filter.actorId),
-            orderBy('timestamp', 'desc'),
-            limit(limitCount)
-          )
-        : query(
-            collection(db, AUDIT_LOGS_COLLECTION),
-            orderBy('timestamp', 'desc'),
-            limit(limitCount)
-          );
+export interface AuditLogQueryFilter {
+    actorId?: string;
+    targetModule?: string;
+    startDate?: string; // YYYY-MM-DD
+    endDate?: string;   // YYYY-MM-DD
+}
+
+export interface AuditLogPaginationMeta {
+    lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+    hasMore: boolean;
+}
+
+const mapAuditLogDoc = (docSnap: QueryDocumentSnapshot<DocumentData>): AuditLogEntry => {
+    const data = docSnap.data();
+    const ts = data.timestamp as Timestamp;
+    return {
+        id: docSnap.id,
+        actionType: data.actionType || data.action || 'LOG',
+        targetModule: data.targetModule || data.module || data.category || 'SYSTEM',
+        details: data.details || data.description || '',
+        targetId: data.targetId || null,
+        actorId: data.actorId || 'system',
+        actorName: data.actorName || data.performedBy || data.actorEmail || 'System',
+        actorRole: data.actorRole || 'Staff',
+        ...data,
+        timestamp: ts?.toDate ? ts.toDate().toISOString() : (data.timestamp || new Date().toISOString())
+    } as AuditLogEntry;
+};
+
+const buildAuditConstraints = (
+    filter: AuditLogQueryFilter | undefined,
+    limitCount: number,
+    cursor?: QueryDocumentSnapshot<DocumentData> | null
+): QueryConstraint[] => {
+    const constraints: QueryConstraint[] = [];
+
+    if (filter?.actorId) {
+        constraints.push(where('actorId', '==', filter.actorId));
+    }
+
+    if (filter?.targetModule && filter.targetModule !== 'ALL') {
+        const cleanMod = filter.targetModule.trim().toUpperCase();
+        if (cleanMod === 'SUBMISSION') {
+            constraints.push(where('targetModule', 'in', ['SUBMISSION', 'ONBOARDING']));
+        } else {
+            constraints.push(where('targetModule', '==', cleanMod));
+        }
+    }
+
+    if (filter?.startDate) {
+        const startDt = new Date(`${filter.startDate}T00:00:00`);
+        if (!isNaN(startDt.getTime())) {
+            constraints.push(where('timestamp', '>=', Timestamp.fromDate(startDt)));
+        }
+    }
+
+    if (filter?.endDate) {
+        const endDt = new Date(`${filter.endDate}T23:59:59.999`);
+        if (!isNaN(endDt.getTime())) {
+            constraints.push(where('timestamp', '<=', Timestamp.fromDate(endDt)));
+        }
+    }
+
+    constraints.push(orderBy('timestamp', 'desc'));
+    if (cursor) {
+        constraints.push(startAfter(cursor));
+    }
+    constraints.push(limit(limitCount));
+    return constraints;
+};
+
+export const subscribeToAuditLogs = (
+    callback: (logs: AuditLogEntry[], meta?: AuditLogPaginationMeta) => void,
+    limitCount = 50,
+    filter?: AuditLogQueryFilter,
+    onError?: (err: any) => void
+) => {
+    // Server-side actor, module & date-range filtering with page-size probe (UDF-AUD-137, UDF-AUD-309)
+    const fetchLimit = Math.max(1, limitCount);
+    const q = query(
+        collection(db, AUDIT_LOGS_COLLECTION),
+        ...buildAuditConstraints(filter, fetchLimit + 1)
+    );
 
     return onSnapshot(q, (snapshot) => {
-        let logs = snapshot.docs.map(doc => {
-            const data = doc.data();
-            const ts = data.timestamp as Timestamp;
-            return {
-                id: doc.id,
-                actionType: data.actionType || data.action || 'LOG',
-                targetModule: data.targetModule || data.module || data.category || 'SYSTEM',
-                details: data.details || data.description || '',
-                targetId: data.targetId || null,
-                actorId: data.actorId || 'system',
-                actorName: data.actorName || data.performedBy || data.actorEmail || 'System',
-                actorRole: data.actorRole || 'Staff',
-                ...data,
-                timestamp: ts?.toDate ? ts.toDate().toISOString() : (data.timestamp || new Date().toISOString())
-            };
-        }) as AuditLogEntry[];
+        const hasMore = snapshot.docs.length > fetchLimit;
+        const pageDocs = hasMore ? snapshot.docs.slice(0, fetchLimit) : snapshot.docs;
+        let logs = pageDocs.map(mapAuditLogDoc);
 
         if (filter?.actorId) {
             logs = logs.filter(log => log.actorId === filter.actorId);
         }
 
-        callback(logs);
+        const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+        callback(logs, { lastDoc, hasMore });
     }, (error) => {
         console.error("Audit Log Subscription Error:", error);
+        if (onError) onError(error);
     });
+};
+
+export const fetchMoreAuditLogs = async (
+    cursor: QueryDocumentSnapshot<DocumentData>,
+    pageSize = 50,
+    filter?: AuditLogQueryFilter
+): Promise<{ logs: AuditLogEntry[]; lastDoc: QueryDocumentSnapshot<DocumentData> | null; hasMore: boolean }> => {
+    const fetchLimit = Math.max(1, pageSize);
+    const q = query(
+        collection(db, AUDIT_LOGS_COLLECTION),
+        ...buildAuditConstraints(filter, fetchLimit + 1, cursor)
+    );
+    const snapshot = await getDocs(q);
+    const hasMore = snapshot.docs.length > fetchLimit;
+    const pageDocs = hasMore ? snapshot.docs.slice(0, fetchLimit) : snapshot.docs;
+    let logs = pageDocs.map(mapAuditLogDoc);
+    if (filter?.actorId) {
+        logs = logs.filter(log => log.actorId === filter.actorId);
+    }
+    return {
+        logs,
+        lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+        hasMore
+    };
 };
 
 

@@ -66,15 +66,13 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
   const [viewType, setViewType] = useState<'cards' | 'hierarchy'>('cards');
   const [showSubUnitsForSite, setShowSubUnitsForSite] = useState<string | null>(null);
 
-  // Super Admin or roles with site management permissions can create and manage sites (UDF-AUD-50, 478)
+  // Super Admin or roles with site management permissions can create and manage sites (UDF-AUD-50, 128, 478)
   const hasManagePerm = Boolean(isSuperAdmin) ||
     (!userRole?.isDisabled && (
       Boolean(userRole?.permissions?.includes(Permission.SITES_MANAGE)) ||
       Boolean(userRole?.permissions?.includes(Permission.MANAGE_SITES)) ||
       Boolean((userRole?.permissions as any)?.includes('MANAGE_ALL_SITES'))
     ));
-  const hasEditInfoPerm = hasManagePerm ||
-    (!userRole?.isDisabled && Boolean(userRole?.permissions?.includes(Permission.SITES_EDIT_INFO)));
 
   // Fetch headcounts on load
   React.useEffect(() => {
@@ -691,7 +689,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
                       >
                         <Users size={16} className="mr-2" /> View Personnel
                       </Button>
-                      {(hasManagePerm || hasEditInfoPerm) && (
+                      {hasManagePerm && (
                         <div className="flex gap-2">
                           <Button
                             variant="ghost"
@@ -704,31 +702,27 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
                           >
                             <Edit3 size={14} className="mr-1.5" /> Edit
                           </Button>
-                          {hasManagePerm && (
-                            <>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className={`p-2 border border-gray-100 ${site.status === 'Active' ? 'text-gray-400 hover:text-red-500' : 'text-green-500 hover:bg-green-50'}`}
-                                onClick={() => toggleSiteStatus(site.id)}
-                                title={site.status === 'Active' ? "Deactivate Site" : "Activate Site"}
-                              >
-                                <Power size={14} />
-                              </Button>
-                              {isSuperAdmin && count === 0 && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="p-2 text-red-500 hover:bg-red-50 border border-gray-100"
-                                  onClick={() => {
-                                    setSiteToDelete(site);
-                                    setIsDeleteConfirmOpen(true);
-                                  }}
-                                >
-                                  <Trash2 size={14} />
-                                </Button>
-                              )}
-                            </>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className={`p-2 border border-gray-100 ${site.status === 'Active' ? 'text-gray-400 hover:text-red-500' : 'text-green-500 hover:bg-green-50'}`}
+                            onClick={() => toggleSiteStatus(site.id)}
+                            title={site.status === 'Active' ? "Deactivate Site" : "Activate Site"}
+                          >
+                            <Power size={14} />
+                          </Button>
+                          {isSuperAdmin && count === 0 && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="p-2 text-red-500 hover:bg-red-50 border border-gray-100"
+                              onClick={() => {
+                                setSiteToDelete(site);
+                                setIsDeleteConfirmOpen(true);
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </Button>
                           )}
                         </div>
                       )}
@@ -809,14 +803,24 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
                           </div>
                         </td>
                         <td className="px-6 py-4 text-right">
-                          {(hasManagePerm || hasEditInfoPerm) && (
+                          {hasManagePerm && (
                             <div className="flex items-center justify-end space-x-1">
                               <button onClick={() => { setEditingSite({ ...site }); setIsEditModalOpen(true); }} className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors" title="Edit Site">
                                 <Edit3 size={16} />
                               </button>
-                              {hasManagePerm && (
-                                <button onClick={() => toggleSiteStatus(site.id)} className={`p-1.5 rounded-lg transition-colors ${site.status === 'Active' ? 'text-slate-400 hover:text-red-500 hover:bg-red-50' : 'text-green-600 hover:bg-green-50'}`} title="Toggle Status">
-                                  <Power size={16} />
+                              <button onClick={() => toggleSiteStatus(site.id)} className={`p-1.5 rounded-lg transition-colors ${site.status === 'Active' ? 'text-slate-400 hover:text-red-500 hover:bg-red-50' : 'text-green-600 hover:bg-green-50'}`} title="Toggle Status">
+                                <Power size={16} />
+                              </button>
+                              {isSuperAdmin && count === 0 && (
+                                <button
+                                  onClick={() => {
+                                    setSiteToDelete(site);
+                                    setIsDeleteConfirmOpen(true);
+                                  }}
+                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                  title="Delete Site"
+                                >
+                                  <Trash2 size={16} />
                                 </button>
                               )}
                             </div>

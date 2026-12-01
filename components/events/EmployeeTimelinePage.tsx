@@ -12,14 +12,31 @@ interface EmployeeTimelinePageProps {
     onClose: () => void;
 }
 
+const TIMELINE_PAGE_SIZE = 25;
+
+const TIMELINE_FILTER_OPTIONS: { key: 'ALL' | TimelineEvent['type']; label: string }[] = [
+    { key: 'ALL', label: 'All Events' },
+    { key: 'JOINED', label: 'Joined' },
+    { key: 'PROMOTION', label: 'Promotions' },
+    { key: 'LEAVE', label: 'Leaves' },
+    { key: 'DISCIPLINE', label: 'Disciplinary' },
+    { key: 'UPDATE', label: 'Updates' },
+    { key: 'RESIGNATION', label: 'Resignations' },
+    { key: 'SUBMISSION', label: 'Application' }
+];
+
 const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId, onClose }) => {
     const [events, setEvents] = useState<TimelineEvent[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [employee, setEmployee] = useState<FirestoreEmployee | null>(null);
+    const [selectedType, setSelectedType] = useState<'ALL' | TimelineEvent['type']>('ALL');
+    const [visibleCount, setVisibleCount] = useState<number>(TIMELINE_PAGE_SIZE);
 
     useEffect(() => {
         let isCancelled = false;
+        setSelectedType('ALL');
+        setVisibleCount(TIMELINE_PAGE_SIZE);
         const fetchData = async () => {
             setLoading(true);
             try {
@@ -54,6 +71,7 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
     const getIcon = (type: string) => {
         switch (type) {
             case 'JOINED': return <UserPlus size={18} className="text-green-600" />;
+            case 'PROMOTION': return <ArrowUpCircle size={18} className="text-emerald-600" />;
             case 'RELIEVED': return <UserMinus size={18} className="text-purple-600" />;
             case 'LEAVE': return <Clock size={18} className="text-blue-600" />;
             case 'DISCIPLINE': return <AlertTriangle size={18} className="text-red-600" />;
@@ -67,6 +85,7 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
     const getBgColor = (type: string) => {
         switch (type) {
             case 'JOINED': return 'bg-green-100 border-green-200';
+            case 'PROMOTION': return 'bg-emerald-50 border-emerald-200';
             case 'RELIEVED': return 'bg-purple-100 border-purple-200';
             case 'RESIGNATION': return 'bg-rose-50 border-rose-200';
             case 'LEAVE': return 'bg-blue-50 border-blue-100';
@@ -80,22 +99,22 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
     if (loading) return <div className="p-8 text-center text-gray-500 animate-pulse">Loading detailed history...</div>;
     if (error) return <div className="p-8 text-center text-red-600">{error}</div>;
 
-    const displayName = employee?.applicantName 
-        || (employee as any)?.profileData?.applicantName 
-        || (employee as any)?.profileData?.['Applicant Name'] 
-        || (employee as any)?.profileData?.['Full Name'] 
+    const displayName = employee?.applicantName
+        || (employee as any)?.profileData?.applicantName
+        || (employee as any)?.profileData?.['Applicant Name']
+        || (employee as any)?.profileData?.['Full Name']
         || (employee as any)?.profileData?.['7debf274-baee-4bac-a137-4b4b46719874']
-        || (employee as any)?.data?.['Applicant Name'] 
-        || (employee as any)?.data?.['Full Name'] 
+        || (employee as any)?.data?.['Applicant Name']
+        || (employee as any)?.data?.['Full Name']
         || (employee as any)?.data?.['7debf274-baee-4bac-a137-4b4b46719874']
-        || (employee as any)?.name 
+        || (employee as any)?.name
         || 'Employee Record';
 
     const displayId = employee?.employeeId || (employee as any)?.id || employeeId;
-    const displayDesignation = employee?.designation 
-        || (employee as any)?.profileData?.designation 
-        || (employee as any)?.data?.designation 
-        || (employee as any)?.profileData?.['designation'] 
+    const displayDesignation = employee?.designation
+        || (employee as any)?.profileData?.designation
+        || (employee as any)?.data?.designation
+        || (employee as any)?.profileData?.['designation']
         || (employee as any)?.data?.['designation']
         || (employee as any)?.profileData?.['db307195-cf54-4a6e-9056-f3974b050c4d']
         || (employee as any)?.data?.['db307195-cf54-4a6e-9056-f3974b050c4d']
@@ -104,12 +123,16 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
         || (employee as any)?.profileData?.['Designation']
         || (employee as any)?.data?.['Designation']
         || '';
-    const displaySite = employee?.siteName 
-        || (employee as any)?.currentSiteName 
-        || (employee as any)?.currentSite 
-        || (employee as any)?.siteId 
-        || (employee as any)?.currentSiteId 
+    const displaySite = employee?.siteName
+        || (employee as any)?.currentSiteName
+        || (employee as any)?.currentSite
+        || (employee as any)?.siteId
+        || (employee as any)?.currentSiteId
         || '';
+
+    const filteredEvents = selectedType === 'ALL' ? events : events.filter(e => e.type === selectedType);
+    const visibleEvents = filteredEvents.slice(0, visibleCount);
+    const hasMoreEvents = filteredEvents.length > visibleCount;
 
     return (
         <div className="flex flex-col h-full bg-white rounded-2xl overflow-hidden shadow-xl border border-gray-200">
@@ -147,8 +170,8 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
                         )}
                     </div>
                 </div>
-                <button 
-                    onClick={onClose} 
+                <button
+                    onClick={onClose}
                     title="Back to search"
                     className="p-2.5 bg-white hover:bg-slate-200 rounded-full shadow-sm transition-colors text-slate-500 hover:text-slate-800 border border-slate-200"
                 >
@@ -156,16 +179,49 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
                 </button>
             </div>
 
+            {/* Category Filters & Event Counter */}
+            {events.length > 0 && (
+                <div className="px-6 py-3 bg-white border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                        {TIMELINE_FILTER_OPTIONS.map(opt => {
+                            const count = opt.key === 'ALL' ? events.length : events.filter(e => e.type === opt.key).length;
+                            if (opt.key !== 'ALL' && count === 0) return null;
+                            const isActive = selectedType === opt.key;
+                            return (
+                                <button
+                                    key={opt.key}
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedType(opt.key);
+                                        setVisibleCount(TIMELINE_PAGE_SIZE);
+                                    }}
+                                    className={`px-2.5 py-1 rounded-full text-xs font-semibold transition-colors ${isActive
+                                        ? 'bg-blue-600 text-white shadow-sm'
+                                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                        }`}
+                                >
+                                    {opt.label} ({count})
+                                </button>
+                            );
+                        })}
+                    </div>
+                    <span className="text-[11px] font-medium text-slate-500">
+                        Showing {visibleEvents.length} of {filteredEvents.length}
+                    </span>
+                </div>
+            )}
+
             {/* Timeline */}
             <div className="flex-1 overflow-y-auto p-6 custom-scrollbar bg-slate-50/50">
                 <div className="relative border-l-2 border-slate-200 ml-4 space-y-8 pb-12">
-                    {events.map((event, idx) => (
+                    {visibleEvents.map((event) => (
                         <div key={event.id} className="relative pl-8 group">
                             {/* Dot */}
                             <div className={`absolute -left-[9px] top-0 h-4 w-4 rounded-full border-2 border-white shadow-sm flex items-center justify-center ${event.type === 'DISCIPLINE' ? 'bg-red-500' :
                                 event.type === 'JOINED' ? 'bg-green-500' :
-                                    event.type === 'RELIEVED' ? 'bg-purple-500' :
-                                        'bg-slate-400'
+                                    event.type === 'PROMOTION' ? 'bg-emerald-500' :
+                                        event.type === 'RELIEVED' ? 'bg-purple-500' :
+                                            'bg-slate-400'
                                 }`}></div>
 
                             {/* Date Label */}
@@ -208,7 +264,19 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
                         </div>
                     ))}
 
-                    {events.length === 0 && (
+                    {hasMoreEvents && (
+                        <div className="pl-8 pt-2">
+                            <button
+                                type="button"
+                                onClick={() => setVisibleCount(prev => prev + TIMELINE_PAGE_SIZE)}
+                                className="px-4 py-2 bg-white hover:bg-blue-50 text-blue-700 text-xs font-bold rounded-lg border border-blue-200 shadow-sm transition-colors"
+                            >
+                                Show More Events ({filteredEvents.length - visibleEvents.length} remaining)
+                            </button>
+                        </div>
+                    )}
+
+                    {filteredEvents.length === 0 && (
                         <div className="text-center py-12 text-gray-400">
                             No history found.
                         </div>

@@ -386,6 +386,146 @@
                 { "fieldPath": "siteId", "order": "ASCENDING" },
                 { "fieldPath": "createdAt", "order": "DESCENDING" }
             ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "currentSiteId", "order": "ASCENDING" },
+                { "fieldPath": "applicantName", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "currentSiteId", "order": "ASCENDING" },
+                { "fieldPath": "employeeId", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "currentSiteId", "order": "ASCENDING" },
+                { "fieldPath": "phoneNumber", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "onboarding_submissions",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "applicantName", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "onboarding_submissions",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "employeeId", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "onboarding_submissions",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "phoneNumber", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "leave_requests",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "leaveType", "order": "ASCENDING" },
+                { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "siteId", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "leave_requests",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "leave_requests",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "leave_requests",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "account_updates",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "account_updates",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "account_updates",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "audit_logs",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "targetModule", "order": "ASCENDING" },
+                { "fieldPath": "timestamp", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "audit_logs",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "actorId", "order": "ASCENDING" },
+                { "fieldPath": "targetModule", "order": "ASCENDING" },
+                { "fieldPath": "timestamp", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "referral_invites",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "createdBy", "order": "ASCENDING" },
+                { "fieldPath": "createdAt", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "referral_invites",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "createdAt", "order": "DESCENDING" }
+            ]
         }
     ],
     "fieldOverrides": []

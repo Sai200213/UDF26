@@ -96,6 +96,11 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const isOpenRef = useRef(isOpen);
+  const modeRef = useRef(mode);
+  const cameraRequestIdRef = useRef(0);
+  isOpenRef.current = isOpen;
+  modeRef.current = mode;
 
   // Sync state when modal opens or props change
   useEffect(() => {
@@ -143,11 +148,24 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
   // ID Card ~ 1.586 (85.6mm x 53.98mm), otherwise A4 ~ 0.707 (vertical)
   const targetAspectRatio = isIdCard ? 1.586 : 0.707;
 
-  // Start Camera Stream (enumerateDevices runs AFTER getUserMedia permission grant — UDF-AUD-419)
+  // Stop Camera Stream
+  const stopCamera = () => {
+    cameraRequestIdRef.current += 1;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  };
+
+  // Start Camera Stream (enumerateDevices runs AFTER getUserMedia permission grant — UDF-AUD-419, UDF-AUD-142)
   const startCamera = async (deviceId?: string) => {
     setIsCameraLoading(true);
     setCameraError(null);
     stopCamera();
+    const requestId = cameraRequestIdRef.current;
 
     const constraints: MediaStreamConstraints = {
       video: deviceId
@@ -163,12 +181,20 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      // Guard against modal closing or switching out of camera mode before getUserMedia resolves (UDF-AUD-142)
+      if (requestId !== cameraRequestIdRef.current || !isOpenRef.current || modeRef.current !== 'camera') {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
+        if (requestId !== cameraRequestIdRef.current || !isOpenRef.current || modeRef.current !== 'camera') {
+          return;
+        }
         const videoDevices = devices.filter(d => d.kind === 'videoinput');
         setCameras(videoDevices);
         if (!selectedCamera) {
@@ -179,22 +205,15 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
         }
       } catch (e) {}
     } catch (err: any) {
-      console.error("Camera access error:", err);
-      setCameraError("Unable to access camera. Please upload your document instead.");
-      setMode('select');
+      if (requestId === cameraRequestIdRef.current && isOpenRef.current) {
+        console.error("Camera access error:", err);
+        setCameraError("Unable to access camera. Please upload your document instead.");
+        setMode('select');
+      }
     } finally {
-      setIsCameraLoading(false);
-    }
-  };
-
-  // Stop Camera Stream
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
+      if (requestId === cameraRequestIdRef.current) {
+        setIsCameraLoading(false);
+      }
     }
   };
 

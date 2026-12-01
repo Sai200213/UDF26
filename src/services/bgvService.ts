@@ -350,19 +350,22 @@ export const markBgvUnderProcess = async (
   recordId: string, 
   vendorName: string, 
   vendorCaseId?: string, 
-  notes?: string
+  notes?: string,
+  vendorId?: string
 ) => {
   const refDoc = doc(db, BGV_COLLECTION, recordId);
+  const cleanVendorId = (vendorId || '').trim();
   const updates: Partial<BgvRecord> = {
     status: BgvStatus.UNDER_PROCESS,
     vendorName: vendorName.trim(),
+    vendorId: cleanVendorId,
     vendorCaseId: (vendorCaseId || '').trim(),
     sentToVendorDate: new Date().toISOString(),
     notes: (notes || '').trim(),
     updatedAt: new Date().toISOString()
   };
   await updateDoc(refDoc, updates);
-  await logSystemAction('STATUS_CHANGE', 'BGV', `Dispatched BGV for candidate ${recordId} to vendor "${vendorName.trim()}" (Case: ${vendorCaseId || 'N/A'})`);
+  await logSystemAction('STATUS_CHANGE', 'BGV', `Dispatched BGV for candidate ${recordId} to vendor "${vendorName.trim()}"${cleanVendorId ? ` (UID: ${cleanVendorId})` : ''} (Case: ${vendorCaseId || 'N/A'})`);
 };
 
 /**

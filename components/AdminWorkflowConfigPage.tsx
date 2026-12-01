@@ -4,7 +4,7 @@ import { WorkflowConfig, Role, ApprovalLevel, PortalConfig, ClientIdDefinition }
 import Button from './common/Button';
 import Select from './common/Select';
 import Input from './common/Input';
-import { GitBranch, Plus, Trash2, ArrowRight, ToggleLeft, ToggleRight, Layout, CalendarCheck, UserCheck, UserMinus, Gavel, ShieldHalf, ChevronDown, ChevronRight, Eye, EyeOff } from 'lucide-react';
+import { GitBranch, Plus, Trash2, ArrowRight, ToggleLeft, ToggleRight, Layout, CalendarCheck, UserCheck, UserMinus, Gavel, ShieldHalf, ChevronDown, ChevronRight, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 
 interface AdminWorkflowConfigPageProps {
   workflowConfigs: WorkflowConfig[];
@@ -77,43 +77,86 @@ const AdminWorkflowConfigPage: React.FC<AdminWorkflowConfigPageProps> = ({ workf
     const config = workflowConfigs.find(c => c.moduleId === moduleId);
     if (!config) return null;
 
+    const activeRoles = roles.filter(r => !r.isDisabled);
+    const staleLevelCount = config.levels.filter(lvl => {
+      if (!lvl.roleId) return true;
+      const r = roles.find(role => role.id === lvl.roleId);
+      return !r || r.isDisabled === true;
+    }).length;
+
     return (
       <div className="bg-white p-6 rounded-lg shadow-md border border-gray-200">
-        <div className="flex justify-between items-center mb-6">
-          <h3 className="text-xl font-bold text-gray-800 flex items-center">
-            <GitBranch size={24} className="mr-2 text-blue-600" />
-            {title} Approval Flow
-          </h3>
+        <div className="flex justify-between items-center mb-6 gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-xl font-bold text-gray-800 flex items-center">
+              <GitBranch size={24} className="mr-2 text-blue-600" />
+              {title} Approval Flow
+            </h3>
+            {staleLevelCount > 0 && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                <AlertTriangle size={13} /> {staleLevelCount} disabled/missing {staleLevelCount === 1 ? 'role' : 'roles'}
+              </span>
+            )}
+          </div>
           <Button variant="secondary" size="sm" onClick={() => addLevel(moduleId)}>
             <Plus size={16} className="mr-1" /> Add Level
           </Button>
         </div>
 
         <div className="space-y-4">
-          {config.levels.map((lvl, index) => (
-            <div key={lvl.level} className="flex items-center space-x-4">
-              <div className="flex-shrink-0 w-10 h-10 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center font-bold border-2 border-blue-200">
-                {lvl.level}
+          {config.levels.map((lvl) => {
+            const assignedRole = roles.find(r => r.id === lvl.roleId);
+            const isRoleDisabled = Boolean(assignedRole?.isDisabled);
+            const isRoleMissing = Boolean(lvl.roleId && !assignedRole);
+
+            return (
+              <div key={lvl.level} className="space-y-1.5">
+                <div className="flex items-center space-x-4">
+                  <div className={`flex-shrink-0 w-10 h-10 rounded-full flex items-center justify-center font-bold border-2 ${
+                    isRoleDisabled || isRoleMissing
+                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                      : 'bg-blue-100 text-blue-700 border-blue-200'
+                  }`}>
+                    {lvl.level}
+                  </div>
+                  <div className="flex-grow">
+                    <Select
+                      label={`Level ${lvl.level} Reviewer Role`}
+                      value={lvl.roleId}
+                      onChange={e => updateLevelRole(moduleId, lvl.level, e.target.value)}
+                    >
+                      {!lvl.roleId && <option value="">Select a role...</option>}
+                      {isRoleDisabled && assignedRole && (
+                        <option value={assignedRole.id}>{assignedRole.name} (Disabled)</option>
+                      )}
+                      {isRoleMissing && (
+                        <option value={lvl.roleId}>Deleted/Missing Role ({lvl.roleId})</option>
+                      )}
+                      {activeRoles.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                    </Select>
+                  </div>
+                  {config.levels.length > 1 && (
+                    <button
+                      onClick={() => removeLevel(moduleId, lvl.level)}
+                      className="mt-6 p-2 text-gray-400 hover:text-red-500 transition-colors"
+                    >
+                      <Trash2 size={20} />
+                    </button>
+                  )}
+                </div>
+                {(isRoleDisabled || isRoleMissing) && (
+                  <div className="ml-14 inline-flex items-center gap-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md">
+                    <AlertTriangle size={13} className="shrink-0 text-amber-600" />
+                    <span>
+                      {isRoleDisabled
+                        ? `Warning: "${assignedRole?.name}" is disabled. Requests at Level ${lvl.level} may stall until reassigned to an active role.`
+                        : `Warning: This assigned role no longer exists. Reassign Level ${lvl.level} to an active role.`}
+                    </span>
+                  </div>
+                )}
               </div>
-              <div className="flex-grow">
-                <Select 
-                  label={`Level ${lvl.level} Reviewer Role`}
-                  value={lvl.roleId} 
-                  onChange={e => updateLevelRole(moduleId, lvl.level, e.target.value)}
-                >
-                  {roles.filter(r => !r.isDisabled).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
-                </Select>
-              </div>
-              {config.levels.length > 1 && (
-                <button 
-                  onClick={() => removeLevel(moduleId, lvl.level)}
-                  className="mt-6 p-2 text-gray-400 hover:text-red-500 transition-colors"
-                >
-                  <Trash2 size={20} />
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
         
         <div className="mt-8 p-4 bg-blue-50 rounded-lg flex items-start text-sm text-blue-700">

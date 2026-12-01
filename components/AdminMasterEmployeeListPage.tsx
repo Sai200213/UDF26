@@ -28,7 +28,7 @@ interface AdminMasterEmployeeListPageProps {
   userRole?: Role;
   formSections: FormSection[];
   isSuperAdmin: boolean;
-  onUpdateId?: (submissionId: string, oldId: string, newId: string) => void;
+  onUpdateId?: (submissionId: string, oldId: string, newId: string) => Promise<boolean> | void;
   onDelete?: (submissionId: string) => void;
   onSoftDelete?: (submissionId: string) => void;
   onRestore?: (submissionId: string) => void;
@@ -80,8 +80,14 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   const effectiveIsSuperAdmin = isSuperAdmin ?? contextIsSuperAdmin;
 
   // Defensive defaults
-  const safeSites = sites || [];
-  const safeSections = formSections || [];
+  const safeSites = useMemo(() => sites || [], [sites]);
+  const safeSections = useMemo(() => formSections || [], [formSections]);
+
+  // Build a flat list of all possible dynamic fields
+  const allFormFields = useMemo(() => {
+    return safeSections.flatMap(s => s.fields || [])
+      .filter(f => !f.label?.toLowerCase().includes('client id') && !f.label?.toLowerCase().includes('client-specific id'));
+  }, [safeSections]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
@@ -257,20 +263,54 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
 
   React.useEffect(() => {
     const userKey = `masterListColumnPrefs_${authUser?.id || 'default'}`;
-    const saved = localStorage.getItem(userKey) || localStorage.getItem('masterListColumnPrefs');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setUserVisibleColumns(new Set(parsed));
-          setHasCustomColumns(true);
+    const saved = localStorage.getItem(userKey);
+    if (!saved) {
+      setUserVisibleColumns(new Set());
+      setHasCustomColumns(false);
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed)) {
+        setUserVisibleColumns(new Set());
+        setHasCustomColumns(false);
+        return;
+      }
+
+      const uniqueIds = Array.from(new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim() !== '')));
+      if (allFormFields.length > 0) {
+        const validIds = new Set([
+          'name',
+          'employeeId',
+          'auth',
+          'siteName',
+          'joiningDate',
+          'recruitedByName',
+          ...allFormFields.map(f => f.id)
+        ]);
+        const pruned = uniqueIds.filter(id => validIds.has(id));
+        if (uniqueIds.length > 0 && pruned.length === 0) {
+          // All previously selected columns were deleted from Form Builder; restore default view cleanly
+          setUserVisibleColumns(new Set());
+          setHasCustomColumns(false);
+          localStorage.removeItem(userKey);
+          return;
         }
-      } catch (e) { }
-    } else {
+        if (pruned.length !== uniqueIds.length || pruned.length !== parsed.length) {
+          localStorage.setItem(userKey, JSON.stringify(pruned));
+        }
+        setUserVisibleColumns(new Set(pruned));
+        setHasCustomColumns(true);
+      } else {
+        setUserVisibleColumns(new Set(uniqueIds));
+        setHasCustomColumns(true);
+      }
+    } catch (e) {
       setUserVisibleColumns(new Set());
       setHasCustomColumns(false);
     }
-  }, [authUser?.id]);
+  }, [authUser?.id, allFormFields]);
 
   // Synchronize local table data immediately when an employee is purged or deleted
   React.useEffect(() => {
@@ -435,12 +475,6 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
       setCompanyStats(counts);
     }).catch(() => { });
   }, [hasViewScopeAll, effectiveAllowedSiteIds]);
-
-  // Build a flat list of all possible dynamic fields
-  const allFormFields = useMemo(() => {
-    return (safeSections || []).flatMap(s => s.fields || [])
-      .filter(f => !f.label?.toLowerCase().includes('client id') && !f.label?.toLowerCase().includes('client-specific id'));
-  }, [safeSections]);
 
   const currentRequestId = useRef(0);
   // Fetch Data Function
@@ -1440,10 +1474,13 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                         <div className="flex gap-2">
                           <Input value={newIdValue} onChange={e => setNewIdValue(e.target.value)} placeholder="e.g. HY123456" className="font-mono font-bold flex-1" />
                           <Button variant="primary" className="bg-amber-600 hover:bg-amber-700" onClick={async () => {
-                            if (newIdValue.trim() && onUpdateId) {
-                              await onUpdateId(managementTarget.id, managementTarget.employeeId || '', newIdValue.trim());
-                              setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? { ...emp, employeeId: newIdValue.trim() } : emp));
-                              setIsManagementModalOpen(false);
+                            const normalizedId = newIdValue.trim().toUpperCase();
+                            if (normalizedId && onUpdateId) {
+                              const succeeded = await onUpdateId(managementTarget.id, managementTarget.employeeId || '', normalizedId);
+                              if (succeeded !== false) {
+                                setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? { ...emp, employeeId: normalizedId } : emp));
+                                setIsManagementModalOpen(false);
+                              }
                             }
                           }}>Update</Button>
                         </div>

@@ -139,6 +139,32 @@ export const updateStaffUserServer = async (payload: UpdateStaffUserPayload): Pr
     return result.data;
 };
 
+export interface UpdateStaffUserOverridesPayload {
+    uid: string;
+    permissionOverrides: Record<string, boolean>;
+    allowedPrefillFieldIds?: string[];
+}
+
+/**
+ * Calls `updateStaffUserServer` in `overridesOnly` mode to persist user permissionOverrides and
+ * allowedPrefillFieldIds through server-enforced validation and claims synchronization (UDF-AUD-126).
+ */
+export const updateStaffUserOverridesServer = async (
+    payload: UpdateStaffUserOverridesPayload
+): Promise<{ success: boolean; uid: string }> => {
+    const updateFn = httpsCallable<
+        UpdateStaffUserOverridesPayload & { overridesOnly: true },
+        { success: boolean; uid: string }
+    >(functions, 'updateStaffUserServer');
+    const result = await updateFn({
+        overridesOnly: true,
+        uid: payload.uid,
+        permissionOverrides: payload.permissionOverrides || {},
+        allowedPrefillFieldIds: payload.allowedPrefillFieldIds || []
+    });
+    return result.data;
+};
+
 /**
  * Completes the mandatory first-login / post-reset staff password change on the server
  * after recent re-authentication, updating Firebase Auth and clearing `mustChangePassword`. (UDF-AUD-400)

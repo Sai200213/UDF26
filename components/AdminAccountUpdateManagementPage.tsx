@@ -1,11 +1,12 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { AccountUpdateRequest, RequestStatus, Role, WorkflowConfig, Site, SubmittedFormData, User, Permission } from '../types';
 import Button from './common/Button';
 import Modal from './common/Modal';
 import Textarea from './common/Textarea';
 import { CheckCircle, XCircle, Eye, History, FileText, Zap, Shield, RotateCcw, Trash2, Loader2 } from 'lucide-react';
-import { getEmployeeLookupMap } from '../src/services/employeeService';
+import { fetchAccountUpdateRequestsPage } from '../src/services/requestService';
 import { getEffectiveApprovalLevel, isRoleAssignedToSite } from '../src/utils/workflowHelper';
 import { useData } from '../src/contexts/DataContext';
 import SecureDocumentLink from '../src/components/common/SecureDocumentLink';
@@ -34,7 +35,11 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
   const [adminComments, setAdminComments] = useState('');
   const [revertTargetLevel, setRevertTargetLevel] = useState(1);
   const [filterStatus, setFilterStatus] = useState<RequestStatus | 'ALL'>('ALL');
-  const [isLookupLoading, setIsLookupLoading] = useState(false);
+  const [historicalRequests, setHistoricalRequests] = useState<AccountUpdateRequest[]>([]);
+  const [historicalCursor, setHistoricalCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [historicalHasMore, setHistoricalHasMore] = useState(false);
+  const [isLoadingHistorical, setIsLoadingHistorical] = useState(false);
+  const [isLoadingMoreHistorical, setIsLoadingMoreHistorical] = useState(false);
   const [isProcessingAction, setIsProcessingAction] = useState(false);
 
   const config = workflowConfigs.find(c => c.moduleId === 'ACCOUNT_UPDATES');
@@ -72,12 +77,61 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
     setAdminComments('');
   };
 
-  // Load employee lookup for site filtering - REMOVED since filtering is now centralized in DataContext
+  // Fetch paginated history when Approved, Rejected, or All is active (UDF-AUD-131)
+  useEffect(() => {
+    if (filterStatus === RequestStatus.APPROVED || filterStatus === RequestStatus.REJECTED || filterStatus === 'ALL') {
+      let cancelled = false;
+      setIsLoadingHistorical(true);
+      const targetStatus = filterStatus === 'ALL' ? undefined : filterStatus;
+      fetchAccountUpdateRequestsPage(targetStatus, allowedSiteIds, 50, null)
+        .then(res => {
+          if (cancelled) return;
+          setHistoricalRequests(res.items);
+          setHistoricalCursor(res.lastDoc);
+          setHistoricalHasMore(res.hasMore);
+        })
+        .catch(err => console.error('Failed to fetch historical account update requests:', err))
+        .finally(() => {
+          if (!cancelled) setIsLoadingHistorical(false);
+        });
+      return () => { cancelled = true; };
+    }
+  }, [filterStatus, allowedSiteIds]);
 
-  const filteredRequests = accountUpdateRequests.filter(req => {
-    const matchesStatus = filterStatus === 'ALL' || req.status === filterStatus;
-    return matchesStatus;
-  }).sort((a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime());
+  const handleLoadMoreHistorical = async () => {
+    if (isLoadingMoreHistorical || !historicalHasMore || !historicalCursor) return;
+    setIsLoadingMoreHistorical(true);
+    try {
+      const targetStatus = filterStatus === 'ALL' ? undefined : filterStatus;
+      const res = await fetchAccountUpdateRequestsPage(targetStatus, allowedSiteIds, 50, historicalCursor);
+      setHistoricalRequests(prev => {
+        const seen = new Set(prev.map(r => r.id));
+        return [...prev, ...res.items.filter(item => !seen.has(item.id))];
+      });
+      setHistoricalCursor(res.lastDoc);
+      setHistoricalHasMore(res.hasMore);
+    } catch (err) {
+      console.error('Failed to load more account update requests:', err);
+    } finally {
+      setIsLoadingMoreHistorical(false);
+    }
+  };
+
+  const allRequests = useMemo(() => {
+    const merged = [...accountUpdateRequests];
+    const existingIds = new Set(accountUpdateRequests.map(r => r.id));
+    historicalRequests.forEach(hr => {
+      if (!existingIds.has(hr.id)) merged.push(hr);
+    });
+    return merged;
+  }, [accountUpdateRequests, historicalRequests]);
+
+  const filteredRequests = useMemo(() => {
+    return allRequests.filter(req => {
+      const matchesStatus = filterStatus === 'ALL' || req.status === filterStatus;
+      return matchesStatus;
+    }).sort((a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime());
+  }, [allRequests, filterStatus]);
 
   return (
     <div className="p-0">
@@ -90,7 +144,10 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
               size="sm"
               onClick={() => setFilterStatus(s as any)}
             >
-              {s === 'ALL' ? 'Total' : s} ({s === 'ALL' ? accountUpdateRequests.length : accountUpdateRequests.filter(r => r.status === s).length})
+              {s === 'ALL' ? 'Total' : s} ({s === 'ALL' ? allRequests.length : allRequests.filter(r => r.status === s).length})
+              {(s === RequestStatus.APPROVED || s === RequestStatus.REJECTED || s === 'ALL') && filterStatus === s && isLoadingHistorical && (
+                <Loader2 size={12} className="ml-1 animate-spin" />
+              )}
             </Button>
           ))}
         </div>
@@ -145,6 +202,23 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
           </tbody>
         </table>
       </div>
+
+      {(filterStatus === 'ALL' || filterStatus === RequestStatus.APPROVED || filterStatus === RequestStatus.REJECTED) && historicalHasMore && (
+        <div className="mt-4 flex justify-center">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleLoadMoreHistorical}
+            disabled={isLoadingMoreHistorical}
+          >
+            {isLoadingMoreHistorical ? (
+              <><Loader2 size={14} className="mr-1.5 animate-spin" /> Loading older updates...</>
+            ) : (
+              `Load More History (Loaded: ${filteredRequests.length})`
+            )}
+          </Button>
+        </div>
+      )}
 
       {selectedRequest && (
         <Modal isOpen={isModalOpen} onClose={closeDetailsModal} title="Update Request Details" size="lg">
@@ -204,8 +278,10 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                   variant="danger"
                   size="sm"
                   onClick={() => {
-                    if (onDelete) {
-                      onDelete(selectedRequest.id);
+                    if (onDelete && selectedRequest) {
+                      const idToDelete = selectedRequest.id;
+                      onDelete(idToDelete);
+                      setHistoricalRequests(prev => prev.filter(r => r.id !== idToDelete));
                       closeDetailsModal();
                     }
                   }}

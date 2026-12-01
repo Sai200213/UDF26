@@ -33,6 +33,7 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [filterType, setFilterType] = useState<string>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [isClearingExpired, setIsClearingExpired] = useState(false);
 
   // Load correction requests
   const fetchRequests = async (silent = false) => {
@@ -148,6 +149,67 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
     checkPerm(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) ||
     checkPerm(Permission.MANAGE_SITES);
 
+  // Scoped expired requests eligible for bulk cleanup (UDF-AUD-263)
+  const expiredScopedRequests = useMemo(() => {
+    const now = new Date();
+    return requests.filter(req => {
+      if (!hasGlobalScope) {
+        if (!allowedSiteIds || allowedSiteIds.length === 0) return false;
+        const reqSiteId = (req as any).siteId || (req as any).currentSiteId || '';
+        if (!reqSiteId || !allowedSiteIds.includes(reqSiteId)) return false;
+      }
+      return req.status === 'expired' || (req.status === 'pending' && new Date(req.expiresAt) < now);
+    });
+  }, [requests, hasGlobalScope, allowedSiteIds]);
+
+  const handleClearAllExpired = async () => {
+    if (!canDeleteCorrection || (!isSuperAdmin && !canRevokeCorrection) || expiredScopedRequests.length === 0 || isClearingExpired) {
+      return;
+    }
+    const count = expiredScopedRequests.length;
+    if (!window.confirm(`BULK CLEANUP: Permanently delete all ${count} expired correction link(s)?\nThis will remove those expired request rows and clear any leftover token state.`)) {
+      return;
+    }
+
+    setIsClearingExpired(true);
+    const deletedIds: string[] = [];
+    let failedCount = 0;
+
+    try {
+      for (let i = 0; i < expiredScopedRequests.length; i += 5) {
+        const chunk = expiredScopedRequests.slice(i, i + 5);
+        await Promise.all(
+          chunk.map(async (req) => {
+            try {
+              await deleteCorrectionRequest(req.id, req.targetType, req.targetId);
+              deletedIds.push(req.id);
+            } catch (err) {
+              failedCount++;
+              console.error(`Failed to delete expired correction request ${req.id}:`, err);
+            }
+          })
+        );
+      }
+
+      if (deletedIds.length > 0) {
+        const deletedSet = new Set(deletedIds);
+        setRequests(prev => prev.filter(r => !deletedSet.has(r.id)));
+        if (logAction) {
+          logAction('DELETE', 'SUBMISSION', `Bulk cleared ${deletedIds.length} expired correction request(s)`);
+        }
+      }
+
+      if (failedCount === 0) {
+        onNotify(`Cleared ${deletedIds.length} expired correction link(s).`, 'success');
+      } else {
+        onNotify(`Cleared ${deletedIds.length} expired link(s); ${failedCount} failed.`, 'warning');
+      }
+      fetchRequests(true);
+    } finally {
+      setIsClearingExpired(false);
+    }
+  };
+
   // Filtered Requests
   const filteredRequests = useMemo(() => {
     const now = new Date();
@@ -217,15 +279,28 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
             </h2>
             <p className="text-sm text-gray-500">Manage, revoke, or audit temporary data correction tokens sent to employees and applicants.</p>
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => fetchRequests()}
-            disabled={isLoading}
-            className="mt-2 md:mt-0"
-          >
-            <RotateCcw size={14} className={`mr-1.5 ${isLoading ? 'animate-spin' : ''}`} /> Refresh List
-          </Button>
+          <div className="flex flex-wrap items-center gap-2 mt-2 md:mt-0">
+            {canDeleteCorrection && (isSuperAdmin || canRevokeCorrection) && expiredScopedRequests.length > 0 && (
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={handleClearAllExpired}
+                disabled={isClearingExpired || isLoading}
+                className="flex items-center"
+              >
+                <Trash2 size={14} className="mr-1.5" />
+                {isClearingExpired ? 'Clearing...' : `Clear Expired (${expiredScopedRequests.length})`}
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => fetchRequests()}
+              disabled={isLoading || isClearingExpired}
+            >
+              <RotateCcw size={14} className={`mr-1.5 ${isLoading ? 'animate-spin' : ''}`} /> Refresh List
+            </Button>
+          </div>
         </div>
 
         {/* Search & Filter Controls */}

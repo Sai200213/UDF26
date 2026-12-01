@@ -380,6 +380,18 @@
           "function": "completeBgvReviewServer"
         },
         {
+          "source": "/api/deleteWorkflowRequestServer",
+          "function": "deleteWorkflowRequestServer"
+        },
+        {
+          "source": "/api/createDisciplinaryActionServer",
+          "function": "createDisciplinaryActionServer"
+        },
+        {
+          "source": "/api/deleteDisciplinaryActionServer",
+          "function": "deleteDisciplinaryActionServer"
+        },
+        {
           "source": "**",
           "destination": "/index.html"
         }
@@ -712,6 +724,18 @@
           "function": "completeBgvReviewServer"
         },
         {
+          "source": "/api/deleteWorkflowRequestServer",
+          "function": "deleteWorkflowRequestServer"
+        },
+        {
+          "source": "/api/createDisciplinaryActionServer",
+          "function": "createDisciplinaryActionServer"
+        },
+        {
+          "source": "/api/deleteDisciplinaryActionServer",
+          "function": "deleteDisciplinaryActionServer"
+        },
+        {
           "source": "**",
           "destination": "/index.html"
         }
@@ -1042,6 +1066,18 @@
         {
           "source": "/api/completeBgvReviewServer",
           "function": "completeBgvReviewServer"
+        },
+        {
+          "source": "/api/deleteWorkflowRequestServer",
+          "function": "deleteWorkflowRequestServer"
+        },
+        {
+          "source": "/api/createDisciplinaryActionServer",
+          "function": "createDisciplinaryActionServer"
+        },
+        {
+          "source": "/api/deleteDisciplinaryActionServer",
+          "function": "deleteDisciplinaryActionServer"
         },
         {
           "source": "**",

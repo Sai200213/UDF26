@@ -169,6 +169,22 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
       return;
     }
 
+    // 2b. Enforce 1–2 page limit for PDF uploads (UDF-AUD-72 user policy)
+    if (isPdf) {
+      try {
+        const { PDFDocument } = await import('pdf-lib');
+        const pdfBytes = await file.arrayBuffer();
+        const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+        const pageCount = pdfDoc.getPageCount();
+        if (pageCount > 2) {
+          setUploadError(`Only 1 to 2 page PDFs are allowed for this document (selected file has ${pageCount} pages). Please upload a 1–2 page PDF.`);
+          return;
+        }
+      } catch (pdfInspectErr) {
+        console.warn("Could not inspect PDF page count prior to upload:", pdfInspectErr);
+      }
+    }
+
     const maxMB = field.maxFileSizeMB || 5;
     const previousStoragePath =
       typeof value === 'object' && value !== null && 'storagePath' in value

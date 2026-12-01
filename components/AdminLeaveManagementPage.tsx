@@ -9,8 +9,9 @@ import Input from './common/Input';
 import { CheckCircle, XCircle, Eye, Clock, ListChecks, History, Info, Shield, Zap, Wallet, Settings, ToggleLeft, ToggleRight, Save, CalendarCheck, Plus, Trash2, RotateCcw, Loader2 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import PremiumSelect from './common/PremiumSelect';
+import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { getEmployeeLookupMap, resolveEmployeeDoc } from '../src/services/employeeService';
-import { fetchLeaveRequestsByStatus } from '../src/services/requestService';
+import { fetchLeaveRequestsPage } from '../src/services/requestService';
 import { getEffectiveApprovalLevel, isRoleAssignedToSite } from '../src/utils/workflowHelper';
 import { useData } from '../src/contexts/DataContext';
 import SecureDocumentLink from '../src/components/common/SecureDocumentLink';
@@ -64,9 +65,12 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
     const [isLookupLoading, setIsLookupLoading] = useState(false);
     const [isProcessingAction, setIsProcessingAction] = useState(false);
 
-    // On-demand historical data (Approved/Rejected/ALL records loaded when tab is clicked)
+    // On-demand cursor-paginated historical data (Approved/Rejected/ALL records loaded when tab is clicked — UDF-AUD-133)
     const [historicalRequests, setHistoricalRequests] = useState<LeaveRequest[]>([]);
+    const [historicalCursor, setHistoricalCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+    const [historicalHasMore, setHistoricalHasMore] = useState(false);
     const [isLoadingHistorical, setIsLoadingHistorical] = useState(false);
+    const [isLoadingMoreHistorical, setIsLoadingMoreHistorical] = useState(false);
 
     const [localPolicy, setLocalPolicy] = useState<LeavePolicy>(() => {
         if (leavePolicy && Array.isArray(leavePolicy.leaveTypes) && leavePolicy.leaveTypes.length > 0) {
@@ -111,17 +115,45 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
         return currentLevelConfig?.roleId === userRole?.id;
     };
 
-    // Fetch historical data on-demand when filter changes to Approved/Rejected or ALL
+    // Fetch first cursor page of historical data on-demand when filter changes to Approved/Rejected/ALL
     useEffect(() => {
         if (filterStatus === RequestStatus.APPROVED || filterStatus === RequestStatus.REJECTED || filterStatus === 'ALL') {
+            let cancelled = false;
             setIsLoadingHistorical(true);
             const targetStatus = filterStatus === 'ALL' ? undefined : filterStatus;
-            fetchLeaveRequestsByStatus(targetStatus, allowedSiteIds, 200)
-                .then(data => setHistoricalRequests(data))
+            fetchLeaveRequestsPage(targetStatus, allowedSiteIds, 50, null)
+                .then(res => {
+                    if (cancelled) return;
+                    setHistoricalRequests(res.items);
+                    setHistoricalCursor(res.lastDoc);
+                    setHistoricalHasMore(res.hasMore);
+                })
                 .catch(err => console.error('Failed to fetch historical leave data:', err))
-                .finally(() => setIsLoadingHistorical(false));
+                .finally(() => {
+                    if (!cancelled) setIsLoadingHistorical(false);
+                });
+            return () => { cancelled = true; };
         }
     }, [filterStatus, allowedSiteIds]);
+
+    const handleLoadMoreHistorical = async () => {
+        if (isLoadingMoreHistorical || !historicalHasMore || !historicalCursor) return;
+        setIsLoadingMoreHistorical(true);
+        try {
+            const targetStatus = filterStatus === 'ALL' ? undefined : filterStatus;
+            const res = await fetchLeaveRequestsPage(targetStatus, allowedSiteIds, 50, historicalCursor);
+            setHistoricalRequests(prev => {
+                const seen = new Set(prev.map(r => r.id));
+                return [...prev, ...res.items.filter(item => !seen.has(item.id))];
+            });
+            setHistoricalCursor(res.lastDoc);
+            setHistoricalHasMore(res.hasMore);
+        } catch (err) {
+            console.error('Failed to load more leave requests:', err);
+        } finally {
+            setIsLoadingMoreHistorical(false);
+        }
+    };
 
     const getEmployeeBalance = (employeeId: string, type: string) => {
         // Compute balance directly from master employees collection or selected record (UDF-AUD-64)
@@ -297,6 +329,23 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                             </tbody>
                         </table>
                     </div>
+
+                    {(filterStatus === 'ALL' || filterStatus === RequestStatus.APPROVED || filterStatus === RequestStatus.REJECTED) && historicalHasMore && (
+                        <div className="mt-4 flex justify-center">
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={handleLoadMoreHistorical}
+                                disabled={isLoadingMoreHistorical}
+                            >
+                                {isLoadingMoreHistorical ? (
+                                    <><Loader2 size={14} className="mr-1.5 animate-spin" /> Loading older leaves...</>
+                                ) : (
+                                    `Load More History (Loaded: ${filteredRequests.length})`
+                                )}
+                            </Button>
+                        </div>
+                    )}
                 </>
             ) : (
                 <div className="bg-white rounded-lg shadow border border-gray-200 p-6 max-w-4xl">

@@ -122,14 +122,14 @@ interface AdminPortalPageProps {
   onRestoreEmployee: (employeeId: string) => void;
   onRelieveEmployee: (employeeId: string, relievingDate: string, reason: 'Resignation' | 'Termination' | 'Absconding' | 'ContractEnded' | 'Other') => void;
   onRejoinEmployee: (employeeId: string, rejoinDate: string, siteId: string, subUnitId: string | undefined, designation: string, newEmployeeId?: string) => void;
-  onUpdateSubmissionId: (submissionId: string, oldId: string, newId: string) => void;
+  onUpdateSubmissionId: (submissionId: string, oldId: string, newId: string) => Promise<boolean> | void;
   onSyncDrive?: (employeeId: string) => void;
   onBulkDelete?: (ids: string[]) => void;
   onBulkSoftDelete?: (ids: string[]) => void;
 
   // Disciplinary Props
   disciplinaryActions: DisciplinaryAction[];
-  onAddDiscipline: (actionData: Omit<DisciplinaryAction, 'id' | 'filedBy' | 'filedByRoleId'>) => void;
+  onAddDiscipline: (actionData: Omit<DisciplinaryAction, 'id' | 'filedBy' | 'filedByRoleId'>) => Promise<void> | void;
 
   // RBAC & Workflow Management
   roles: Role[];
@@ -526,7 +526,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
         { id: AppView.ADMIN_PORTAL_FORM_BUILDER, view: AppView.ADMIN_PORTAL_FORM_BUILDER, label: 'Form Builder', icon: <FormInput size={18} />, visible: hasPermission(Permission.MANAGE_FORMS) },
         { id: AppView.ADMIN_PORTAL_PORTAL_MODULES, view: AppView.ADMIN_PORTAL_PORTAL_MODULES, label: 'Portal Modules', icon: <Layout size={18} />, visible: hasPermission(Permission.MANAGE_SYSTEM) },
         { id: AppView.ADMIN_PORTAL_WEBSITE_MANAGER, view: AppView.ADMIN_PORTAL_WEBSITE_MANAGER, label: 'Website Manager', icon: <Globe size={18} />, visible: hasPermission(Permission.MANAGE_SYSTEM) },
-        { id: AppView.ADMIN_PORTAL_CLIENT_ID_LIBRARY, view: AppView.ADMIN_PORTAL_CLIENT_ID_LIBRARY, label: 'Client ID Library', icon: <ShieldHalf size={18} />, visible: hasPermission(Permission.MANAGE_SYSTEM) },
+        { id: AppView.ADMIN_PORTAL_CLIENT_ID_LIBRARY, view: AppView.ADMIN_PORTAL_CLIENT_ID_LIBRARY, label: 'Client ID Library', icon: <ShieldHalf size={18} />, visible: hasPermission(Permission.MANAGE_WORKFLOWS) || hasPermission(Permission.MANAGE_SYSTEM) || hasPermission(Permission.EMPLOYEES_MANAGE_CLIENT_IDS) },
         { id: AppView.ADMIN_PORTAL_WORKFLOW_CONFIG, view: AppView.ADMIN_PORTAL_WORKFLOW_CONFIG, label: 'Approval Workflows', icon: <GitBranch size={18} />, visible: hasPermission(Permission.MANAGE_WORKFLOWS) },
         { id: AppView.ADMIN_AUDIT_LOGS, view: AppView.ADMIN_AUDIT_LOGS, label: 'System Audit Logs', icon: <FileClock size={18} />, visible: hasPermission(Permission.VIEW_AUDIT_LOGS) },
         { id: AppView.ADMIN_LEGACY_SYSTEMS, view: AppView.ADMIN_LEGACY_SYSTEMS, label: 'Legacy Systems', icon: <Archive size={18} />, visible: isSuperAdmin || hasPermission(Permission.MANAGE_SYSTEM) || hasPermission(Permission.EMPLOYEES_IMPORT) },

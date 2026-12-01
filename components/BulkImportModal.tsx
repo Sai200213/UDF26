@@ -266,13 +266,20 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {validationErrors.map((err, i) => (
+                                            {validationErrors.slice(0, 50).map((err, i) => (
                                                 <tr key={i} className="border-b border-red-50 last:border-0">
                                                     <td className="p-1.5 font-bold text-red-600">{(err as any).row}</td>
                                                     <td className="p-1.5 font-medium">{(err as any).field || '-'}</td>
                                                     <td className="p-1.5 text-red-700">{(err as any).error}</td>
                                                 </tr>
                                             ))}
+                                            {validationErrors.length > 50 && (
+                                                <tr className="bg-red-50/70">
+                                                    <td colSpan={3} className="p-1.5 text-center text-red-600 italic">
+                                                        Showing first 50 of {validationErrors.length} errors. Please fix the spreadsheet and re-upload.
+                                                    </td>
+                                                </tr>
+                                            )}
                                         </tbody>
                                     </table>
                                 </div>
@@ -290,12 +297,17 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                 </h4>
                                 <div className="max-h-32 overflow-y-auto border border-amber-100 rounded bg-white p-2">
                                     <ul className="text-sm text-amber-700 space-y-1">
-                                        {validationWarnings.map((w, i) => (
+                                        {validationWarnings.slice(0, 50).map((w, i) => (
                                             <li key={i} className="flex items-start gap-2">
                                                 <span className="text-amber-400 mt-1">•</span>
                                                 <span>{w}</span>
                                             </li>
                                         ))}
+                                        {validationWarnings.length > 50 && (
+                                            <li className="text-xs text-amber-600 italic pt-1">
+                                                ... and {validationWarnings.length - 50} more warnings
+                                            </li>
+                                        )}
                                     </ul>
                                 </div>
                             </div>
@@ -431,7 +443,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {duplicateConflicts.map((c, i) => (
+                                    {duplicateConflicts.slice(0, 50).map((c, i) => (
                                         <tr key={i} className="border-b border-amber-50 last:border-0">
                                             <td className="p-2 font-bold text-amber-700">{c.row}</td>
                                             <td className="p-2 font-medium">{c.fullName}</td>
@@ -445,6 +457,13 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                             <td className="p-2 text-gray-500 font-mono">{c.employeeId || c.existingRecordId.substring(0, 8)}</td>
                                         </tr>
                                     ))}
+                                    {duplicateConflicts.length > 50 && (
+                                        <tr className="bg-amber-50/70">
+                                            <td colSpan={4} className="p-2 text-center text-amber-700 italic">
+                                                Showing first 50 of {duplicateConflicts.length} potential duplicates
+                                            </td>
+                                        </tr>
+                                    )}
                                 </tbody>
                             </table>
                         </div>
@@ -544,7 +563,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {importResult.errors.map((err, i) => (
+                                            {importResult.errors.slice(0, 50).map((err, i) => (
                                                 <tr key={i} className="border-b border-red-50 last:border-0">
                                                     <td className="p-2 font-bold text-red-600">{err.row}</td>
                                                     <td className="p-2 font-medium">
@@ -553,6 +572,13 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                                     <td className="p-2 text-red-700">{err.error}</td>
                                                 </tr>
                                             ))}
+                                            {importResult.errors.length > 50 && (
+                                                <tr className="bg-red-50/70">
+                                                    <td colSpan={3} className="p-2 text-center text-red-600 italic">
+                                                        Showing first 50 of {importResult.errors.length} failed records
+                                                    </td>
+                                                </tr>
+                                            )}
                                         </tbody>
                                     </table>
                                 </div>

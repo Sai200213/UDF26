@@ -17,22 +17,36 @@ import { auth, db, functions, ensureAuthenticated } from '../firebase/config';
 import { httpsCallable } from 'firebase/functions';
 import { User, UserType } from '../../types';
 import { clearFileSession } from '../utils/fileSessionStore';
+import { resolveEffectivePortalType } from '../utils/portalUtils';
 
 /**
  * Stamps admin role, permissions, and sitesManaged into the user's JWT token.
  * Called once after any staff/admin login. After this, Firestore rules
  * read from the token — zero Firestore lookups per rule evaluation.
  */
-const stampAdminClaims = async (firebaseUser: FirebaseUser): Promise<void> => {
+const stampAdminClaims = async (firebaseUser: FirebaseUser): Promise<{
+    isSuperAdmin?: boolean;
+    isAdmin?: boolean;
+    permissions?: string[];
+    sitesManaged?: string[];
+} | null> => {
     try {
-        const setClaimsFn = httpsCallable(functions, 'setAdminClaims');
-        await setClaimsFn({});
+        const setClaimsFn = httpsCallable<Record<string, never>, {
+            success?: boolean;
+            isSuperAdmin?: boolean;
+            isAdmin?: boolean;
+            permissions?: string[];
+            sitesManaged?: string[];
+        }>(functions, 'setAdminClaims');
+        const res = await setClaimsFn({});
         // Force-refresh the token so new claims are available immediately
         await firebaseUser.getIdToken(true);
         log.log('[authService] Admin claims stamped and token refreshed.');
+        return res.data || null;
     } catch (err) {
         // Non-blocking — login still succeeds even if claims fail to stamp
         log.warn('[authService] Could not stamp admin claims:', err);
+        return null;
     }
 };
 
@@ -77,12 +91,14 @@ export const getEmployeeProfile = async (firebaseUser: FirebaseUser): Promise<Us
             }
         }
 
-        // 3. Fallback: Query active record by linkedGoogleEmail (for Google Sign-in users - UDF-AUD-166)
-        if (!empData && firebaseUser.email) {
+        // 3. Fallback: Query active record by linkedGoogleEmail only for verified Google sessions (UDF-AUD-08, UDF-AUD-166)
+        const hasGoogleProvider = Array.isArray(firebaseUser.providerData) &&
+            firebaseUser.providerData.some(p => p.providerId === 'google.com');
+        if (!empData && firebaseUser.email && firebaseUser.emailVerified && hasGoogleProvider) {
             try {
                 const emailQuery = query(
                     collection(db, 'employees'),
-                    where("linkedGoogleEmail", "==", firebaseUser.email.toLowerCase().trim()),
+                    where("linkedGoogleEmail", "==", firebaseUser.email),
                     where("isActive", "==", true),
                     limit(1)
                 );
@@ -206,7 +222,7 @@ export const getStaffProfile = async (firebaseUser: FirebaseUser): Promise<User 
                     throw new Error("This account does not exist or has been disabled. Please contact the administrator.");
                 }
                 // Stamp admin claims into JWT so Firestore rules need 0 lookups
-                await stampAdminClaims(firebaseUser);
+                const claimSummary = await stampAdminClaims(firebaseUser);
                 return {
                     type: UserType.ADMIN,
                     id: data.id || firebaseUser.uid,
@@ -216,7 +232,11 @@ export const getStaffProfile = async (firebaseUser: FirebaseUser): Promise<User 
                     sitesManaged: data.sitesManaged || [],
                     permissionOverrides: data.permissionOverrides || {},
                     profilePhotoURL: data.profilePhotoURL || undefined,
-                    mustChangePassword: data.mustChangePassword === true
+                    mustChangePassword: data.mustChangePassword === true,
+                    ...(claimSummary ? {
+                        effectivePermissions: claimSummary.permissions,
+                        serverIsSuperAdmin: claimSummary.isSuperAdmin
+                    } : {})
                 };
             }
 
@@ -246,7 +266,7 @@ export const getStaffProfile = async (firebaseUser: FirebaseUser): Promise<User 
                     }
 
                     // Stamp admin claims into JWT so Firestore rules need 0 lookups
-                    await stampAdminClaims(firebaseUser);
+                    const claimSummary = await stampAdminClaims(firebaseUser);
                     return {
                         type: UserType.ADMIN,
                         id: firebaseUser.uid,
@@ -256,7 +276,11 @@ export const getStaffProfile = async (firebaseUser: FirebaseUser): Promise<User 
                         sitesManaged: data.sitesManaged || [],
                         permissionOverrides: data.permissionOverrides || {},
                         profilePhotoURL: data.profilePhotoURL || undefined,
-                        mustChangePassword: data.mustChangePassword === true
+                        mustChangePassword: data.mustChangePassword === true,
+                        ...(claimSummary ? {
+                            effectivePermissions: claimSummary.permissions,
+                            serverIsSuperAdmin: claimSummary.isSuperAdmin
+                        } : {})
                     };
                 }
             }
@@ -283,7 +307,7 @@ export const getAdminProfile = async (firebaseUser: FirebaseUser): Promise<User 
                 throw new Error("This account does not exist or has been disabled. Please contact the administrator.");
             }
             // Stamp admin claims into JWT so Firestore rules need 0 lookups
-            await stampAdminClaims(firebaseUser);
+            const claimSummary = await stampAdminClaims(firebaseUser);
             return {
                 type: UserType.ADMIN,
                 id: firebaseUser.uid,
@@ -292,7 +316,11 @@ export const getAdminProfile = async (firebaseUser: FirebaseUser): Promise<User 
                 roleId: data.roleId,
                 permissionOverrides: data.permissionOverrides || {},
                 profilePhotoURL: data.profilePhotoURL || undefined,
-                mustChangePassword: data.mustChangePassword === true
+                mustChangePassword: data.mustChangePassword === true,
+                ...(claimSummary ? {
+                    effectivePermissions: claimSummary.permissions,
+                    serverIsSuperAdmin: claimSummary.isSuperAdmin
+                } : {})
             };
         }
 
@@ -305,7 +333,7 @@ export const getAdminProfile = async (firebaseUser: FirebaseUser): Promise<User 
                     await auth.signOut();
                     throw new Error("This account does not exist or has been disabled. Please contact the administrator.");
                 }
-                await stampAdminClaims(firebaseUser);
+                const claimSummary = await stampAdminClaims(firebaseUser);
                 return {
                     type: UserType.ADMIN,
                     id: firebaseUser.uid,
@@ -314,7 +342,11 @@ export const getAdminProfile = async (firebaseUser: FirebaseUser): Promise<User 
                     roleId: data.roleId,
                     permissionOverrides: data.permissionOverrides || {},
                     profilePhotoURL: data.profilePhotoURL || undefined,
-                    mustChangePassword: data.mustChangePassword === true
+                    mustChangePassword: data.mustChangePassword === true,
+                    ...(claimSummary ? {
+                        effectivePermissions: claimSummary.permissions,
+                        serverIsSuperAdmin: claimSummary.isSuperAdmin
+                    } : {})
                 };
             }
         }
@@ -353,7 +385,7 @@ export const loginUser = async (userInput: string, password: string): Promise<Us
     try {
         let loginEmail = userInput;
         if (!userInput.includes('@')) {
-            const portalType = localStorage.getItem('portalType') || 'management';
+            const portalType = resolveEffectivePortalType() || 'management';
             let foundEmail: string | null = null;
 
             try {
@@ -424,7 +456,14 @@ export const loginAnonymously = async () => {
 
 export const logoutUser = async () => {
     try {
-        const keysToRemove = ['portalType', 'activeTimelineEmployeeId', 'adminInvitesActiveTab', 'onboarding_savedDraftId'];
+        const keysToRemove = [
+            'portalType',
+            'activeTimelineEmployeeId',
+            'adminInvitesActiveTab',
+            'onboarding_savedDraftId',
+            'udf_user_last_active',
+            'masterListColumnPrefs'
+        ];
         for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
             if (k && k.startsWith('masterListColumnPrefs_')) {
@@ -473,8 +512,8 @@ export const getCurrentUser = (timeoutMs: number = 5000): Promise<User | null> =
             if (resolved) { cleanupUnsub(); return; }
             if (firebaseUser) {
                 try {
-                    // ABSOLUTE ISOLATION: Use portalType hint to scope profile extraction
-                    const portalType = localStorage.getItem('portalType');
+                    // ABSOLUTE ISOLATION: Resolve effective portal type from host/target/path before localStorage hint
+                    const portalType = resolveEffectivePortalType();
 
                     if (portalType === 'onboarding') {
                         // IDENTITY CHECK ONLY: Do not resolve profile to avoid global state leakage

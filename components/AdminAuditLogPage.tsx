@@ -1,27 +1,34 @@
 import log from '../src/utils/logger';
-import React, { useState, useMemo, useEffect } from 'react';
-import { Search, Filter, FileClock } from 'lucide-react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { Search, Filter, FileClock, Calendar, Loader2, X } from 'lucide-react';
 import { AuditLogEntry, Role, Permission } from '../types';
 import { useAuth } from '../src/context/AuthContext';
-import { subscribeToAuditLogs } from '../src/services/auditService';
+import { subscribeToAuditLogs, fetchMoreAuditLogs, AuditLogQueryFilter } from '../src/services/auditService';
+import type { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 
 interface AdminAuditLogPageProps {
     userRole?: Role;
     isSuperAdmin?: boolean;
 }
 
+const AUDIT_PAGE_SIZE = 50;
+
 const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuperAdmin }) => {
     const { user } = useAuth();
     const [searchTerm, setSearchTerm] = useState('');
     const [filterModule, setFilterModule] = useState<string>('ALL');
     const [filterAction, setFilterAction] = useState<string>('ALL');
-    const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+    const [startDate, setStartDate] = useState<string>('');
+    const [endDate, setEndDate] = useState<string>('');
+    const [liveLogs, setLiveLogs] = useState<AuditLogEntry[]>([]);
+    const [olderLogs, setOlderLogs] = useState<AuditLogEntry[]>([]);
+    const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+    const [hasMore, setHasMore] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
+    const [isLoadingMore, setIsLoadingMore] = useState(false);
+    const [queryError, setQueryError] = useState<string | null>(null);
 
-    // ─── Data Subscription ────────────────────────────────────────────────────
-    useEffect(() => {
-        let filter: { actorId?: string } | undefined;
-
+    const serverFilter = useMemo<AuditLogQueryFilter>(() => {
         const hasPermission = (p: Permission) => {
             if (isSuperAdmin) return true;
             if (userRole?.isDisabled === true) return false;
@@ -36,23 +43,104 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
             hasPermission(Permission.VIEW_AUDIT_LOGS);
 
         const currentUid = user?.id || (user as any)?.uid || (user as any)?.portalId;
-        if (!hasFullAccess) {
-            if (!currentUid) {
-                setAuditLogs([]);
-                setIsLoading(false);
-                return;
-            }
-            filter = { actorId: currentUid };
+        const f: AuditLogQueryFilter = {};
+        if (!hasFullAccess && currentUid) {
+            f.actorId = currentUid;
+        }
+        if (filterModule !== 'ALL') {
+            f.targetModule = filterModule;
+        }
+        if (startDate) {
+            f.startDate = startDate;
+        }
+        if (endDate) {
+            f.endDate = endDate;
+        }
+        return f;
+    }, [user, userRole, isSuperAdmin, filterModule, startDate, endDate]);
+
+    const isAuthorizedEmpty = useMemo(() => {
+        const hasPermission = (p: Permission) => {
+            if (isSuperAdmin) return true;
+            if (userRole?.isDisabled === true) return false;
+            const overrides = (user as any)?.permissionOverrides;
+            if (overrides && overrides[p] !== undefined) return Boolean(overrides[p]);
+            return Boolean(userRole?.permissions?.includes(p));
+        };
+        const hasFullAccess =
+            isSuperAdmin ||
+            hasPermission(Permission.MANAGE_SYSTEM) ||
+            hasPermission(Permission.VIEW_AUDIT_LOGS);
+        const currentUid = user?.id || (user as any)?.uid || (user as any)?.portalId;
+        return !hasFullAccess && !currentUid;
+    }, [user, userRole, isSuperAdmin]);
+
+    // ─── Server-Filtered Data Subscription (UDF-AUD-137) ─────────────────────
+    useEffect(() => {
+        setOlderLogs([]);
+        setLastDoc(null);
+        setHasMore(false);
+        setQueryError(null);
+
+        if (isAuthorizedEmpty) {
+            setLiveLogs([]);
+            setIsLoading(false);
+            return;
         }
 
-        log.log("Audit Log Subscription - Has Full Access:", hasFullAccess, "Filter:", filter);
+        setIsLoading(true);
+        log.log("Audit Log Server Filter Subscription:", serverFilter);
 
-        const unsubscribe = subscribeToAuditLogs((logs) => {
-            setAuditLogs(logs);
-            setIsLoading(false);
-        }, 100, filter);
+        const unsubscribe = subscribeToAuditLogs(
+            (logs, meta) => {
+                setLiveLogs(logs);
+                if (meta) {
+                    setLastDoc(meta.lastDoc);
+                    setHasMore(meta.hasMore);
+                }
+                setIsLoading(false);
+            },
+            AUDIT_PAGE_SIZE,
+            serverFilter,
+            (err) => {
+                setQueryError(err?.message || 'Unable to load filtered audit logs.');
+                setIsLoading(false);
+            }
+        );
         return () => unsubscribe();
-    }, [user, userRole, isSuperAdmin]);
+    }, [serverFilter, isAuthorizedEmpty]);
+
+    const handleLoadMore = useCallback(async () => {
+        if (!lastDoc || isLoadingMore || !hasMore) return;
+        setIsLoadingMore(true);
+        try {
+            const res = await fetchMoreAuditLogs(lastDoc, AUDIT_PAGE_SIZE, serverFilter);
+            setOlderLogs(prev => {
+                const seen = new Set(prev.map(l => l.id));
+                const nextNew = res.logs.filter(l => !seen.has(l.id));
+                return [...prev, ...nextNew];
+            });
+            setLastDoc(res.lastDoc);
+            setHasMore(res.hasMore);
+        } catch (err: any) {
+            log.error("Failed to load older audit logs:", err);
+            setQueryError(err?.message || 'Failed to load older audit logs.');
+        } finally {
+            setIsLoadingMore(false);
+        }
+    }, [lastDoc, isLoadingMore, hasMore, serverFilter]);
+
+    const auditLogs = useMemo(() => {
+        const seen = new Set<string>();
+        const merged: AuditLogEntry[] = [];
+        for (const item of [...liveLogs, ...olderLogs]) {
+            if (!seen.has(item.id)) {
+                seen.add(item.id);
+                merged.push(item);
+            }
+        }
+        return merged;
+    }, [liveLogs, olderLogs]);
 
     const filteredLogs = useMemo(() => {
         return auditLogs.filter(entry => {
@@ -67,11 +155,10 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
                 actorText.toLowerCase().includes(searchLower) ||
                 moduleText.toLowerCase().includes(searchLower) ||
                 actionText.toLowerCase().includes(searchLower);
-            const matchesModule = filterModule === 'ALL' || moduleText.toUpperCase() === filterModule.toUpperCase();
             const matchesAction = filterAction === 'ALL' || actionText.toUpperCase() === filterAction.toUpperCase();
-            return matchesSearch && matchesModule && matchesAction;
+            return matchesSearch && matchesAction;
         });
-    }, [auditLogs, searchTerm, filterModule, filterAction]);
+    }, [auditLogs, searchTerm, filterAction]);
 
     const getActionColor = (action: string) => {
         switch (action) {
@@ -99,28 +186,30 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
                     </div>
                 </div>
 
-                <div className="flex flex-col md:flex-row gap-4">
-                    <div className="flex-grow relative">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3">
+                    <div className="lg:col-span-4 relative">
                         <Search className="absolute left-3 top-2.5 text-gray-400" size={18} />
                         <input
                             type="text"
-                            className="pl-10 w-full border border-gray-300 rounded-md py-2 px-3 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                            placeholder="Search logs by user or details..."
+                            className="pl-10 w-full border border-gray-300 rounded-md py-2 px-3 focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm"
+                            placeholder="Search loaded logs by user or details..."
                             value={searchTerm}
                             onChange={e => setSearchTerm(e.target.value)}
                         />
                     </div>
-                    <div className="w-full md:w-56 relative">
-                        <Filter className="absolute left-3 top-2.5 text-gray-400" size={18} />
+                    <div className="lg:col-span-3 relative">
+                        <Filter className="absolute left-3 top-2.5 text-gray-400" size={16} />
                         <select
-                            className="pl-10 w-full border border-gray-300 rounded-md py-2 px-3 focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white text-sm"
+                            className="pl-9 w-full border border-gray-300 rounded-md py-2 px-3 focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white text-sm"
                             value={filterModule}
                             onChange={e => setFilterModule(e.target.value)}
                         >
                             <option value="ALL">All Modules</option>
                             <option value="EMPLOYEES">Employees</option>
-                            <option value="SUBMISSION">Submissions</option>
+                            <option value="SUBMISSION">Submissions / Onboarding</option>
                             <option value="LEAVES">Leaves</option>
+                            <option value="ACCOUNT_UPDATES">Account Updates</option>
+                            <option value="RESIGNATIONS">Resignations</option>
                             <option value="BGV">Background Verification</option>
                             <option value="INVITES">Referral Invites</option>
                             <option value="DISCIPLINARY">Disciplinary</option>
@@ -128,11 +217,66 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
                             <option value="ROLES">Roles</option>
                             <option value="SITES">Sites</option>
                             <option value="AUTH">Authentication & Security</option>
+                            <option value="RECYCLE_BIN">Recycle Bin</option>
                             <option value="SETTINGS">Settings</option>
                             <option value="SYSTEM">System</option>
                         </select>
                     </div>
+                    <div className="lg:col-span-2">
+                        <select
+                            className="w-full border border-gray-300 rounded-md py-2 px-3 focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white text-sm"
+                            value={filterAction}
+                            onChange={e => setFilterAction(e.target.value)}
+                        >
+                            <option value="ALL">All Actions</option>
+                            <option value="CREATE">CREATE</option>
+                            <option value="UPDATE">UPDATE</option>
+                            <option value="DELETE">DELETE</option>
+                            <option value="APPROVAL">APPROVAL</option>
+                            <option value="REJECTION">REJECTION</option>
+                            <option value="STATUS_CHANGE">STATUS CHANGE</option>
+                            <option value="SUBMIT">SUBMIT</option>
+                            <option value="EXPORT">EXPORT</option>
+                        </select>
+                    </div>
+                    <div className="lg:col-span-3 flex items-center gap-2">
+                        <div className="relative flex-1">
+                            <Calendar className="absolute left-2.5 top-2.5 text-gray-400 pointer-events-none" size={14} />
+                            <input
+                                type="date"
+                                value={startDate}
+                                onChange={e => setStartDate(e.target.value)}
+                                title="From Date"
+                                className="pl-8 pr-2 w-full border border-gray-300 rounded-md py-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
+                            />
+                        </div>
+                        <span className="text-gray-400 text-xs">to</span>
+                        <div className="relative flex-1">
+                            <input
+                                type="date"
+                                value={endDate}
+                                onChange={e => setEndDate(e.target.value)}
+                                title="To Date"
+                                className="px-2 w-full border border-gray-300 rounded-md py-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
+                            />
+                        </div>
+                        {(startDate || endDate) && (
+                            <button
+                                type="button"
+                                onClick={() => { setStartDate(''); setEndDate(''); }}
+                                title="Clear Dates"
+                                className="p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-md"
+                            >
+                                <X size={14} />
+                            </button>
+                        )}
+                    </div>
                 </div>
+                {queryError && (
+                    <div className="mt-3 px-3 py-2 bg-red-50 border border-red-200 text-red-700 text-xs rounded">
+                        {queryError}
+                    </div>
+                )}
             </div>
 
             <div className="bg-white shadow-md rounded-lg overflow-hidden border border-gray-200">
@@ -178,6 +322,27 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
                         )}
                     </tbody>
                 </table>
+                {(auditLogs.length > 0 || hasMore) && (
+                    <div className="px-6 py-3 bg-gray-50 border-t border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
+                        <span>
+                            Showing {filteredLogs.length} matching of {auditLogs.length} loaded {auditLogs.length === 1 ? 'log' : 'logs'}
+                        </span>
+                        {hasMore && (
+                            <button
+                                type="button"
+                                onClick={handleLoadMore}
+                                disabled={isLoadingMore}
+                                className="inline-flex items-center px-3 py-1.5 rounded-md bg-white border border-gray-300 text-gray-700 font-semibold hover:bg-gray-100 disabled:opacity-50"
+                            >
+                                {isLoadingMore ? (
+                                    <><Loader2 size={14} className="animate-spin mr-1.5" /> Loading older logs...</>
+                                ) : (
+                                    `Load More Older Logs (+${AUDIT_PAGE_SIZE})`
+                                )}
+                            </button>
+                        )}
+                    </div>
+                )}
             </div>
         </div>
     );

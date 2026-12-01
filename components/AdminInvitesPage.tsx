@@ -1,16 +1,20 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { 
   collection, 
   onSnapshot, 
   query, 
   where, 
+  orderBy,
+  startAfter,
   doc, 
   addDoc, 
   updateDoc, 
   serverTimestamp, 
   setDoc,
   getDocs,
-  limit
+  limit,
+  QueryDocumentSnapshot,
+  DocumentData
 } from 'firebase/firestore';
 import { db, auth } from '../src/firebase/config';
 import { 
@@ -81,25 +85,60 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   portalConfig,
   setPortalConfig
 }) => {
+  // Check Permissions up front so initial tab restoration strictly enforces current user access (UDF-AUD-311)
+  const hasPermission = (p: Permission) => {
+    if (isSuperAdmin) return true;
+    if (userRole?.isDisabled === true) return false;
+    const overrides = (authUser as any)?.permissionOverrides;
+    if (overrides && overrides[p] !== undefined) {
+      return Boolean(overrides[p]);
+    }
+    return Boolean(userRole?.permissions?.includes(p));
+  };
+  const canManageSettings = hasPermission(Permission.INVITES_MANAGE);
+  const canCreateInvites = hasPermission(Permission.INVITES_CREATE);
+  const canViewInvites = hasPermission(Permission.INVITES_VIEW) || hasPermission(Permission.INVITES_VIEW_ALL) || canManageSettings;
+  const canEditInvite = isSuperAdmin || canManageSettings;
+  const hasInviteScopeAll = isSuperAdmin || hasPermission(Permission.INVITES_VIEW_SCOPE_ALL);
+  const tabStorageKey = `adminInvitesActiveTab_${authUser?.id || 'guest'}`;
+
+  const isTabAllowed = (tab: string): tab is 'GENERATE' | 'TRACKER' | 'CANDIDATES' => {
+    if (tab === 'GENERATE') return canCreateInvites;
+    if (tab === 'TRACKER' || tab === 'CANDIDATES') return canViewInvites;
+    return false;
+  };
+  const getDefaultAllowedTab = (): 'GENERATE' | 'TRACKER' | 'CANDIDATES' => {
+    if (canViewInvites) return 'TRACKER';
+    if (canCreateInvites) return 'GENERATE';
+    return 'TRACKER';
+  };
+
   const [activeTab, setActiveTabState] = useState<'GENERATE' | 'TRACKER' | 'CANDIDATES'>(() => {
     try {
+      sessionStorage.removeItem('adminInvitesActiveTab');
       const params = new URLSearchParams(window.location.search);
-      const sub = params.get('subtab')?.toUpperCase();
-      if (sub === 'GENERATE' || sub === 'TRACKER' || sub === 'CANDIDATES') return sub;
-      const saved = sessionStorage.getItem('adminInvitesActiveTab');
-      if (saved === 'GENERATE' || saved === 'TRACKER' || saved === 'CANDIDATES') return saved;
+      const sub = params.get('subtab')?.toUpperCase() || '';
+      if (isTabAllowed(sub)) return sub;
+      const saved = sessionStorage.getItem(tabStorageKey) || '';
+      if (isTabAllowed(saved)) return saved;
     } catch (e) {}
-    return 'TRACKER';
+    return getDefaultAllowedTab();
   });
 
   const setActiveTab = (tab: 'GENERATE' | 'TRACKER' | 'CANDIDATES') => {
+    const safeTab = isTabAllowed(tab) ? tab : getDefaultAllowedTab();
     try {
-      sessionStorage.setItem('adminInvitesActiveTab', tab);
-      const url = new URL(window.location.href);
-      url.searchParams.set('subtab', tab.toLowerCase());
-      window.history.replaceState({}, '', url.toString());
+      sessionStorage.removeItem('adminInvitesActiveTab');
+      if (isTabAllowed(safeTab)) {
+        sessionStorage.setItem(tabStorageKey, safeTab);
+        const url = new URL(window.location.href);
+        url.searchParams.set('subtab', safeTab.toLowerCase());
+        window.history.replaceState({}, '', url.toString());
+      } else {
+        sessionStorage.removeItem(tabStorageKey);
+      }
     } catch (e) {}
-    setActiveTabState(tab);
+    setActiveTabState(safeTab);
   };
   
   // State for invite generation
@@ -119,10 +158,26 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   
   // Database State
+  const INVITES_PAGE_SIZE = 50;
+  const CANDIDATES_PAGE_SIZE = 250;
   const [invites, setInvites] = useState<ReferralInvite[]>([]);
   const [referredEmployees, setReferredEmployees] = useState<any[]>([]);
   const [loadingInvites, setLoadingInvites] = useState(true);
   const [loadingEmployees, setLoadingEmployees] = useState(true);
+  const [hasMoreInvites, setHasMoreInvites] = useState(false);
+  const [loadingMoreInvites, setLoadingMoreInvites] = useState(false);
+  const [hasMoreCandidates, setHasMoreCandidates] = useState(false);
+  const [loadingMoreCandidates, setLoadingMoreCandidates] = useState(false);
+
+  const inviteBucketMetaRef = useRef<Map<string, { qBase: any; lastDoc: QueryDocumentSnapshot<DocumentData> | null; hasMore: boolean; manualLoaded: boolean }>>(new Map());
+  const olderInvitesMapRef = useRef<Map<string, ReferralInvite>>(new Map());
+  const liveInvitesBucketsRef = useRef<Map<string, Map<string, ReferralInvite>>>(new Map());
+
+  const candidateBucketMetaRef = useRef<Map<string, { store: 'emp' | 'sub'; qBase: any; isPersonalBucket: boolean; lastDoc: QueryDocumentSnapshot<DocumentData> | null; hasMore: boolean; manualLoaded: boolean }>>(new Map());
+  const olderEmpMapRef = useRef<Map<string, any>>(new Map());
+  const olderSubMapRef = useRef<Map<string, any>>(new Map());
+  const liveEmpBucketsRef = useRef<Map<string, Map<string, any>>>(new Map());
+  const liveSubBucketsRef = useRef<Map<string, Map<string, any>>>(new Map());
   
   // Tracker Filtering & Searching
   const [trackerSearch, setTrackerSearch] = useState('');
@@ -165,21 +220,6 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   const [candidateSiteFilter, setCandidateSiteFilter] = useState('ALL');
   const [candidateStatusFilter, setCandidateStatusFilter] = useState('ALL');
 
-  // Check Permissions
-  const hasPermission = (p: Permission) => {
-    if (isSuperAdmin) return true;
-    if (userRole?.isDisabled === true) return false;
-    const overrides = (authUser as any)?.permissionOverrides;
-    if (overrides && overrides[p] !== undefined) {
-      return Boolean(overrides[p]);
-    }
-    return Boolean(userRole?.permissions?.includes(p));
-  };
-  const canManageSettings = hasPermission(Permission.INVITES_MANAGE);
-  const canCreateInvites = hasPermission(Permission.INVITES_CREATE);
-  const canViewInvites = hasPermission(Permission.INVITES_VIEW);
-  const canEditInvite = isSuperAdmin || canManageSettings;
-  const hasInviteScopeAll = isSuperAdmin || hasPermission(Permission.INVITES_VIEW_SCOPE_ALL);
   const effectiveAllowedSiteIds = useMemo(() => {
     if (Array.isArray(allowedSiteIds)) return allowedSiteIds.filter(Boolean);
     const managed = (authUser as any)?.sitesManaged;
@@ -193,14 +233,10 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   };
 
   useEffect(() => {
-    if (activeTab === 'GENERATE' && !canCreateInvites) {
-      setActiveTab(canViewInvites ? 'TRACKER' : 'CANDIDATES');
-    } else if (activeTab === 'TRACKER' && !canViewInvites) {
-      setActiveTab(canCreateInvites ? 'GENERATE' : 'CANDIDATES');
-    } else if (activeTab === 'CANDIDATES' && !canViewInvites) {
-      if (canCreateInvites) setActiveTab('GENERATE');
+    if (!isTabAllowed(activeTab) && (canCreateInvites || canViewInvites)) {
+      setActiveTab(getDefaultAllowedTab());
     }
-  }, [activeTab, canCreateInvites, canViewInvites]);
+  }, [activeTab, authUser?.id, canCreateInvites, canViewInvites]);
 
   // Active sites list (kept global per user requirement: any staff can invite across sites - UDF-AUD-138)
   const activeSites = useMemo(() => sites.filter(s => s.status === 'Active'), [sites]);
@@ -312,51 +348,58 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     return allFormFields.filter(f => allowedPrefillFieldIds.includes(f.id));
   }, [allFormFields, allowedPrefillFieldIds]);
 
-  // Listen to Referral Invites
+  const publishMergedInvites = useCallback(() => {
+    const merged = new Map<string, ReferralInvite>();
+    olderInvitesMapRef.current.forEach((val, key) => merged.set(key, val));
+    liveInvitesBucketsRef.current.forEach((m) => m.forEach((val, key) => merged.set(key, val)));
+    const invitesList: ReferralInvite[] = [];
+    merged.forEach((val) => invitesList.push(val));
+    invitesList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    setInvites(invitesList);
+    let anyMoreInvites = false;
+    inviteBucketMetaRef.current.forEach((m) => {
+      if (m.hasMore) anyMoreInvites = true;
+    });
+    setHasMoreInvites(anyMoreInvites);
+    setLoadingInvites(false);
+  }, []);
+
+  // Listen to Referral Invites (server-ordered + cursor pagination — UDF-AUD-22)
   useEffect(() => {
     if (!authUser || !canViewInvites) return;
 
     setLoadingInvites(true);
+    inviteBucketMetaRef.current.clear();
+    olderInvitesMapRef.current.clear();
+    liveInvitesBucketsRef.current.clear();
+    setHasMoreInvites(false);
+
     const creatorUid = auth.currentUser?.uid || authUser.id;
     const canViewAllStaffInvites = isSuperAdmin || hasPermission(Permission.INVITES_VIEW_ALL) || hasPermission(Permission.INVITES_MANAGE);
 
-    // Site creation remains global (all activeSites), while team tracker viewing respects INVITES_VIEW_SCOPE_ALL + allowedSiteIds (UDF-AUD-138)
-    if (canViewAllStaffInvites && hasInviteScopeAll) {
-      const qRef = query(collection(db, 'referral_invites'));
-      const unsubscribe = onSnapshot(qRef, (snapshot) => {
-        const invitesList: ReferralInvite[] = snapshot.docs.map((docSnap) => ({
-          id: docSnap.id,
-          ...docSnap.data()
-        } as ReferralInvite));
-        invitesList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setInvites(invitesList);
-        setLoadingInvites(false);
-      }, (err) => {
-        log.error('Error fetching referral invites:', err);
-        setLoadingInvites(false);
-      });
-      return () => unsubscribe();
-    }
-
-    const bucketMaps = new Map<string, Map<string, ReferralInvite>>();
-    const publishMergedInvites = () => {
-      const merged = new Map<string, ReferralInvite>();
-      bucketMaps.forEach((m) => m.forEach((val, key) => merged.set(key, val)));
-      const invitesList = Array.from(merged.values());
-      invitesList.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      setInvites(invitesList);
-      setLoadingInvites(false);
-    };
-
     const unsubs: Array<() => void> = [];
-    const subscribeBucket = (bucketKey: string, qRef: any) => {
-      bucketMaps.set(bucketKey, new Map());
-      unsubs.push(onSnapshot(qRef, (snapshot: any) => {
+    const subscribeBucket = (bucketKey: string, qBase: any) => {
+      liveInvitesBucketsRef.current.set(bucketKey, new Map());
+      inviteBucketMetaRef.current.set(bucketKey, { qBase, lastDoc: null, hasMore: false, manualLoaded: false });
+      const pagedQ = query(qBase, limit(INVITES_PAGE_SIZE + 1));
+
+      unsubs.push(onSnapshot(pagedQ, (snapshot: any) => {
+        const hasMore = snapshot.docs.length > INVITES_PAGE_SIZE;
+        const pageDocs = hasMore ? snapshot.docs.slice(0, INVITES_PAGE_SIZE) : snapshot.docs;
         const nextMap = new Map<string, ReferralInvite>();
-        snapshot.forEach((docSnap: any) => {
+        pageDocs.forEach((docSnap: any) => {
           nextMap.set(docSnap.id, { id: docSnap.id, ...docSnap.data() } as ReferralInvite);
         });
-        bucketMaps.set(bucketKey, nextMap);
+        liveInvitesBucketsRef.current.set(bucketKey, nextMap);
+
+        const prevMeta = inviteBucketMetaRef.current.get(bucketKey);
+        if (prevMeta && !prevMeta.manualLoaded) {
+          inviteBucketMetaRef.current.set(bucketKey, {
+            ...prevMeta,
+            lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+            hasMore
+          });
+        }
         publishMergedInvites();
       }, (err: any) => {
         log.error(`Error fetching referral invites (${bucketKey}):`, err);
@@ -364,87 +407,173 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
       }));
     };
 
-    // Creator can always see their own cross-site referral links
-    subscribeBucket('own', query(collection(db, 'referral_invites'), where('createdBy', '==', creatorUid)));
+    // Site creation remains global (all activeSites), while team tracker viewing respects INVITES_VIEW_SCOPE_ALL + allowedSiteIds (UDF-AUD-138)
+    if (canViewAllStaffInvites && hasInviteScopeAll) {
+      subscribeBucket('all', query(collection(db, 'referral_invites'), orderBy('createdAt', 'desc')));
+    } else {
+      // Creator can always see their own cross-site referral links
+      subscribeBucket('own', query(collection(db, 'referral_invites'), where('createdBy', '==', creatorUid), orderBy('createdAt', 'desc')));
 
-    if (canViewAllStaffInvites && !hasInviteScopeAll && effectiveAllowedSiteIds.length > 0) {
-      for (let i = 0; i < effectiveAllowedSiteIds.length; i += 30) {
-        const chunk = effectiveAllowedSiteIds.slice(i, i + 30);
-        subscribeBucket(`site_${i}`, query(collection(db, 'referral_invites'), where('siteId', 'in', chunk)));
+      if (canViewAllStaffInvites && !hasInviteScopeAll && effectiveAllowedSiteIds.length > 0) {
+        for (let i = 0; i < effectiveAllowedSiteIds.length; i += 30) {
+          const chunk = effectiveAllowedSiteIds.slice(i, i + 30);
+          subscribeBucket(`site_${i}`, query(collection(db, 'referral_invites'), where('siteId', 'in', chunk), orderBy('createdAt', 'desc')));
+        }
       }
     }
 
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [authUser, isSuperAdmin, userRole, hasInviteScopeAll, effectiveAllowedSiteIds]);
+  }, [authUser, isSuperAdmin, userRole, canViewInvites, hasInviteScopeAll, effectiveAllowedSiteIds, publishMergedInvites]);
 
-  // Listen to Referred Employees and Submissions
+  const handleLoadMoreInvites = async () => {
+    if (loadingMoreInvites) return;
+    setLoadingMoreInvites(true);
+    try {
+      const entries: Array<[string, { qBase: any; lastDoc: QueryDocumentSnapshot<DocumentData> | null; hasMore: boolean; manualLoaded: boolean }]> = [];
+      inviteBucketMetaRef.current.forEach((meta, bucketKey) => {
+        if (meta.hasMore && meta.lastDoc) entries.push([bucketKey, meta]);
+      });
+      await Promise.all(entries.map(async ([bucketKey, meta]) => {
+        const snap = await getDocs(query(meta.qBase, startAfter(meta.lastDoc!), limit(INVITES_PAGE_SIZE + 1)));
+        const hasMore = snap.docs.length > INVITES_PAGE_SIZE;
+        const pageDocs = hasMore ? snap.docs.slice(0, INVITES_PAGE_SIZE) : snap.docs;
+        pageDocs.forEach(docSnap => {
+          olderInvitesMapRef.current.set(docSnap.id, { id: docSnap.id, ...(docSnap.data() as any) } as ReferralInvite);
+        });
+        inviteBucketMetaRef.current.set(bucketKey, {
+          ...meta,
+          lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : meta.lastDoc,
+          hasMore,
+          manualLoaded: true
+        });
+      }));
+      publishMergedInvites();
+    } catch (err: any) {
+      log.error('Error loading more referral invites:', err);
+      showInviteAlert('Failed to load older referral links.');
+    } finally {
+      setLoadingMoreInvites(false);
+    }
+  };
+
+  const creatorIdForFilter = auth.currentUser?.uid || authUser?.id || '';
+
+  const mergeCandidates = useCallback(() => {
+    const mergedEmps = new Map<string, any>();
+    olderEmpMapRef.current.forEach((val, key) => mergedEmps.set(key, val));
+    liveEmpBucketsRef.current.forEach(m => m.forEach((val, key) => mergedEmps.set(key, val)));
+
+    const mergedSubs = new Map<string, any>();
+    olderSubMapRef.current.forEach((val, key) => mergedSubs.set(key, val));
+    liveSubBucketsRef.current.forEach(m => m.forEach((val, key) => mergedSubs.set(key, val)));
+
+    const combined: any[] = [];
+    const seenIds = new Set<string>();
+
+    mergedEmps.forEach((emp) => {
+      combined.push(emp);
+      seenIds.add(emp.id);
+      if (emp.portalId) seenIds.add(emp.portalId);
+      if (emp.employeeId) seenIds.add(emp.employeeId);
+      if (emp.submissionId) seenIds.add(emp.submissionId);
+    });
+
+    mergedSubs.forEach((sub) => {
+      if (!seenIds.has(sub.id) && !seenIds.has(sub.employeeId) && !seenIds.has(sub.portalId)) {
+        combined.push({
+          ...sub,
+          isActive: sub.status === 'Approved'
+        });
+      }
+    });
+
+    combined.sort((a, b) => {
+      const da = new Date(a.joiningDate || a.timestamp || a.createdAt || 0).getTime();
+      const dbTime = new Date(b.joiningDate || b.timestamp || b.createdAt || 0).getTime();
+      return (isNaN(dbTime) ? 0 : dbTime) - (isNaN(da) ? 0 : da);
+    });
+
+    setReferredEmployees(combined);
+    let anyMoreCandidates = false;
+    candidateBucketMetaRef.current.forEach((m) => {
+      if (m.hasMore) anyMoreCandidates = true;
+    });
+    setHasMoreCandidates(anyMoreCandidates);
+    setLoadingEmployees(false);
+  }, []);
+
+  // Listen to Referred Employees and Submissions (server cursor pagination — UDF-AUD-22)
   useEffect(() => {
     if (!authUser || !canViewInvites) return;
 
     setLoadingEmployees(true);
-    const creatorId = auth.currentUser?.uid || authUser.id;
+    candidateBucketMetaRef.current.clear();
+    olderEmpMapRef.current.clear();
+    olderSubMapRef.current.clear();
+    liveEmpBucketsRef.current.clear();
+    liveSubBucketsRef.current.clear();
+    setHasMoreCandidates(false);
+
+    const creatorId = creatorIdForFilter;
     const canViewAllStaffInvites = isSuperAdmin || hasPermission(Permission.INVITES_VIEW_ALL) || hasPermission(Permission.INVITES_MANAGE);
 
-    const empBuckets = new Map<string, Map<string, any>>();
-    const subBuckets = new Map<string, Map<string, any>>();
-
-    const mergeCandidates = () => {
-      const mergedEmps = new Map<string, any>();
-      empBuckets.forEach(m => m.forEach((val, key) => mergedEmps.set(key, val)));
-      const mergedSubs = new Map<string, any>();
-      subBuckets.forEach(m => m.forEach((val, key) => mergedSubs.set(key, val)));
-
-      const combined: any[] = [];
-      const seenIds = new Set<string>();
-
-      mergedEmps.forEach((emp) => {
-        combined.push(emp);
-        seenIds.add(emp.id);
-        if (emp.portalId) seenIds.add(emp.portalId);
-        if (emp.employeeId) seenIds.add(emp.employeeId);
-        if (emp.submissionId) seenIds.add(emp.submissionId);
-      });
-
-      mergedSubs.forEach((sub) => {
-        if (!seenIds.has(sub.id) && !seenIds.has(sub.employeeId) && !seenIds.has(sub.portalId)) {
-          combined.push({
-            ...sub,
-            isActive: sub.status === 'Approved'
-          });
-        }
-      });
-
-      setReferredEmployees(combined);
-      setLoadingEmployees(false);
+    const filterCandidateDoc = (docSnap: any, isPersonalBucket: boolean) => {
+      const data = docSnap.data();
+      const hasInvite = Boolean(data.inviteId);
+      if (isPersonalBucket) {
+        const isMine = data.recruitedBy === authUser.id ||
+                       data.recruitedBy === creatorId ||
+                       data.recruitedBy === (authUser as any)?.username ||
+                       (hasInvite && (data.inviteCreatedBy === authUser.id || data.inviteCreatedBy === creatorId));
+        return isMine ? { id: docSnap.id, ...data } : null;
+      }
+      if (hasInvite || data.recruitedBy) {
+        return { id: docSnap.id, ...data };
+      }
+      return null;
     };
 
     const unsubs: Array<() => void> = [];
     const subscribeCandidateStream = (
-      bucketStore: Map<string, Map<string, any>>,
+      storeType: 'emp' | 'sub',
       bucketKey: string,
-      qRef: any,
+      qBase: any,
       isPersonalBucket: boolean,
       label: string
     ) => {
+      const bucketStore = storeType === 'emp' ? liveEmpBucketsRef.current : liveSubBucketsRef.current;
+      const metaKey = `${storeType}:${bucketKey}`;
       bucketStore.set(bucketKey, new Map());
-      unsubs.push(onSnapshot(qRef, (snapshot: any) => {
+      candidateBucketMetaRef.current.set(metaKey, {
+        store: storeType,
+        qBase,
+        isPersonalBucket,
+        lastDoc: null,
+        hasMore: false,
+        manualLoaded: false
+      });
+
+      const pagedQ = query(qBase, limit(CANDIDATES_PAGE_SIZE + 1));
+      unsubs.push(onSnapshot(pagedQ, (snapshot: any) => {
+        const hasMore = snapshot.docs.length > CANDIDATES_PAGE_SIZE;
+        const pageDocs = hasMore ? snapshot.docs.slice(0, CANDIDATES_PAGE_SIZE) : snapshot.docs;
         const nextMap = new Map<string, any>();
-        snapshot.forEach((docSnap: any) => {
-          const data = docSnap.data();
-          const hasInvite = Boolean(data.inviteId);
-          if (isPersonalBucket) {
-            const isMine = data.recruitedBy === authUser.id ||
-                           data.recruitedBy === creatorId ||
-                           data.recruitedBy === (authUser as any)?.username ||
-                           (hasInvite && (data.inviteCreatedBy === authUser.id || data.inviteCreatedBy === creatorId));
-            if (isMine) nextMap.set(docSnap.id, { id: docSnap.id, ...data });
-          } else if (hasInvite || data.recruitedBy) {
-            nextMap.set(docSnap.id, { id: docSnap.id, ...data });
-          }
+        pageDocs.forEach((docSnap: any) => {
+          const mapped = filterCandidateDoc(docSnap, isPersonalBucket);
+          if (mapped) nextMap.set(docSnap.id, mapped);
         });
         bucketStore.set(bucketKey, nextMap);
+
+        const prevMeta = candidateBucketMetaRef.current.get(metaKey);
+        if (prevMeta && !prevMeta.manualLoaded) {
+          candidateBucketMetaRef.current.set(metaKey, {
+            ...prevMeta,
+            lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+            hasMore
+          });
+        }
         mergeCandidates();
       }, (err: any) => {
         log.error(`Error fetching ${label} (${bucketKey}):`, err);
@@ -453,17 +582,17 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     };
 
     if (canViewAllStaffInvites && hasInviteScopeAll) {
-      subscribeCandidateStream(empBuckets, 'all', query(collection(db, 'employees'), where('recruitedBy', '!=', null), limit(250)), false, 'referred employees');
-      subscribeCandidateStream(subBuckets, 'all', query(collection(db, 'onboarding_submissions'), where('recruitedBy', '!=', null), limit(250)), false, 'referred submissions');
+      subscribeCandidateStream('emp', 'all', query(collection(db, 'employees'), where('recruitedBy', '!=', null)), false, 'referred employees');
+      subscribeCandidateStream('sub', 'all', query(collection(db, 'onboarding_submissions'), where('recruitedBy', '!=', null)), false, 'referred submissions');
     } else {
-      subscribeCandidateStream(empBuckets, 'own', query(collection(db, 'employees'), where('recruitedBy', '==', creatorId), limit(250)), true, 'referred employees');
-      subscribeCandidateStream(subBuckets, 'own', query(collection(db, 'onboarding_submissions'), where('recruitedBy', '==', creatorId), limit(250)), true, 'referred submissions');
+      subscribeCandidateStream('emp', 'own', query(collection(db, 'employees'), where('recruitedBy', '==', creatorId)), true, 'referred employees');
+      subscribeCandidateStream('sub', 'own', query(collection(db, 'onboarding_submissions'), where('recruitedBy', '==', creatorId)), true, 'referred submissions');
 
       if (canViewAllStaffInvites && !hasInviteScopeAll && effectiveAllowedSiteIds.length > 0) {
         for (let i = 0; i < effectiveAllowedSiteIds.length; i += 30) {
           const chunk = effectiveAllowedSiteIds.slice(i, i + 30);
-          subscribeCandidateStream(empBuckets, `site_${i}`, query(collection(db, 'employees'), where('currentSiteId', 'in', chunk), limit(250)), false, 'referred employees');
-          subscribeCandidateStream(subBuckets, `site_${i}`, query(collection(db, 'onboarding_submissions'), where('siteId', 'in', chunk), limit(250)), false, 'referred submissions');
+          subscribeCandidateStream('emp', `site_${i}`, query(collection(db, 'employees'), where('currentSiteId', 'in', chunk)), false, 'referred employees');
+          subscribeCandidateStream('sub', `site_${i}`, query(collection(db, 'onboarding_submissions'), where('siteId', 'in', chunk)), false, 'referred submissions');
         }
       }
     }
@@ -471,7 +600,52 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [authUser, isSuperAdmin, userRole, hasInviteScopeAll, effectiveAllowedSiteIds]);
+  }, [authUser, isSuperAdmin, userRole, canViewInvites, hasInviteScopeAll, effectiveAllowedSiteIds, creatorIdForFilter, mergeCandidates]);
+
+  const handleLoadMoreCandidates = async () => {
+    if (loadingMoreCandidates || !authUser) return;
+    setLoadingMoreCandidates(true);
+    try {
+      const creatorId = creatorIdForFilter;
+      const entries: Array<[string, { store: 'emp' | 'sub'; qBase: any; isPersonalBucket: boolean; lastDoc: QueryDocumentSnapshot<DocumentData> | null; hasMore: boolean; manualLoaded: boolean }]> = [];
+      candidateBucketMetaRef.current.forEach((meta, metaKey) => {
+        if (meta.hasMore && meta.lastDoc) entries.push([metaKey, meta]);
+      });
+      await Promise.all(entries.map(async ([metaKey, meta]) => {
+        const snap = await getDocs(query(meta.qBase, startAfter(meta.lastDoc!), limit(CANDIDATES_PAGE_SIZE + 1)));
+        const hasMore = snap.docs.length > CANDIDATES_PAGE_SIZE;
+        const pageDocs = hasMore ? snap.docs.slice(0, CANDIDATES_PAGE_SIZE) : snap.docs;
+        const targetMap = meta.store === 'emp' ? olderEmpMapRef.current : olderSubMapRef.current;
+
+        pageDocs.forEach((docSnap: any) => {
+          const data = docSnap.data();
+          const hasInvite = Boolean(data.inviteId);
+          if (meta.isPersonalBucket) {
+            const isMine = data.recruitedBy === authUser.id ||
+                           data.recruitedBy === creatorId ||
+                           data.recruitedBy === (authUser as any)?.username ||
+                           (hasInvite && (data.inviteCreatedBy === authUser.id || data.inviteCreatedBy === creatorId));
+            if (isMine) targetMap.set(docSnap.id, { id: docSnap.id, ...data });
+          } else if (hasInvite || data.recruitedBy) {
+            targetMap.set(docSnap.id, { id: docSnap.id, ...data });
+          }
+        });
+
+        candidateBucketMetaRef.current.set(metaKey, {
+          ...meta,
+          lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : meta.lastDoc,
+          hasMore,
+          manualLoaded: true
+        });
+      }));
+      mergeCandidates();
+    } catch (err: any) {
+      log.error('Error loading older referred candidates:', err);
+      showInviteAlert('Failed to load older referred candidates.');
+    } finally {
+      setLoadingMoreCandidates(false);
+    }
+  };
 
   // Generate Invite URL helper (points to candidate main site domain)
   const getInviteUrl = (inviteId: string) => {
@@ -1447,6 +1621,21 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                 </tbody>
               </table>
             )}
+            {(invites.length > 0 || hasMoreInvites) && !loadingInvites && (
+              <div className="px-6 py-3.5 bg-gray-50/70 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
+                <span>Showing {filteredInvites.length} of {invites.length} loaded referral {invites.length === 1 ? 'link' : 'links'}</span>
+                {hasMoreInvites && (
+                  <button
+                    type="button"
+                    onClick={handleLoadMoreInvites}
+                    disabled={loadingMoreInvites}
+                    className="inline-flex items-center px-3.5 py-1.5 rounded-lg bg-white border border-gray-200 text-emerald-700 font-bold hover:bg-emerald-50 disabled:opacity-50"
+                  >
+                    {loadingMoreInvites ? <><Loader2 size={14} className="animate-spin mr-1.5" /> Loading older links...</> : `Load More Links (+${INVITES_PAGE_SIZE})`}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1559,6 +1748,21 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                   })}
                 </tbody>
               </table>
+            )}
+            {(referredEmployees.length > 0 || hasMoreCandidates) && !loadingEmployees && (
+              <div className="px-6 py-3.5 bg-gray-50/70 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
+                <span>Showing {filteredCandidates.length} of {referredEmployees.length} loaded {referredEmployees.length === 1 ? 'candidate' : 'candidates'}</span>
+                {hasMoreCandidates && (
+                  <button
+                    type="button"
+                    onClick={handleLoadMoreCandidates}
+                    disabled={loadingMoreCandidates}
+                    className="inline-flex items-center px-3.5 py-1.5 rounded-lg bg-white border border-gray-200 text-emerald-700 font-bold hover:bg-emerald-50 disabled:opacity-50"
+                  >
+                    {loadingMoreCandidates ? <><Loader2 size={14} className="animate-spin mr-1.5" /> Loading older candidates...</> : 'Load More Older Candidates'}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>

@@ -6,6 +6,7 @@ import Modal from './common/Modal';
 import SecureDocumentLink from '../src/components/common/SecureDocumentLink';
 import { getSecureURL } from '../src/services/storageService';
 import { updatePortalConfig } from '../src/services/adminService';
+import { useData } from '../src/contexts/DataContext';
 import {
   subscribeToBgvRecords,
   syncBgvCandidates,
@@ -73,6 +74,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
   logAction,
   allowedSiteIds
 }) => {
+  const { staffUsers, roles } = useData();
   const [records, setRecords] = useState<BgvRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -119,7 +121,23 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
   const [selectedExtractionFieldIds, setSelectedExtractionFieldIds] = useState<string[]>(configuredFieldIds);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
 
+  // Active BGV Vendor staff accounts (UDF-AUD-313)
+  const vendorUsers = useMemo(() => {
+    const vendorRoleIds = new Set(
+      (roles || [])
+        .filter(r => !r.isDisabled && Array.isArray(r.permissions) && r.permissions.includes(Permission.BGV_VENDOR))
+        .map(r => r.id)
+    );
+    return (staffUsers || []).filter(u => {
+      if (!u || u.isDisabled === true || (u as any).isActive === false) return false;
+      const overrides = (u as any).permissionOverrides;
+      if (overrides && overrides[Permission.BGV_VENDOR] === false) return false;
+      return Boolean(overrides?.[Permission.BGV_VENDOR] === true || (u.roleId && vendorRoleIds.has(u.roleId)));
+    });
+  }, [staffUsers, roles]);
+
   // Form states
+  const [selectedVendorId, setSelectedVendorId] = useState<string>('__MANUAL__');
   const [vendorNameInput, setVendorNameInput] = useState('HP Investigative Service');
   const [vendorCaseIdInput, setVendorCaseIdInput] = useState('');
   const [actionNotesInput, setActionNotesInput] = useState('');
@@ -260,10 +278,14 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
         const recVendorName = (record.vendorName || '').trim().toLowerCase();
         const recVendorId = (record.vendorId || '').trim();
 
-        const isMatch = (recVendorId && authId && recVendorId === authId) ||
-                        (recVendorName && authName && recVendorName === authName) ||
-                        (recVendorName && authEmail && recVendorName === authEmail) ||
-                        (recVendorName && authUsername && recVendorName === authUsername);
+        // When vendorId is recorded, strictly enforce UID match so identically-named vendors cannot see each other's cases (UDF-AUD-313)
+        const isMatch = recVendorId
+          ? (Boolean(authId) && recVendorId === authId)
+          : Boolean(
+              (recVendorName && authName && recVendorName === authName) ||
+              (recVendorName && authEmail && recVendorName === authEmail) ||
+              (recVendorName && authUsername && recVendorName === authUsername)
+            );
         if (!isMatch) {
           return false;
         }
@@ -380,22 +402,28 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
   const handleConfirmSendToVendor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCandidate || !canDispatch) return;
-    if (!vendorNameInput.trim()) {
-      onNotify('Please specify the verification vendor name.', 'warning');
+    const selectedVendor = selectedVendorId !== '__MANUAL__'
+      ? vendorUsers.find(v => v.id === selectedVendorId)
+      : undefined;
+    const resolvedVendorName = selectedVendor ? (selectedVendor.name || selectedVendor.email || '').trim() : vendorNameInput.trim();
+    const resolvedVendorId = selectedVendor ? selectedVendor.id : '';
+    if (!resolvedVendorName) {
+      onNotify('Please select or enter a verification vendor.', 'warning');
       return;
     }
     setIsSubmittingAction(true);
     try {
       await markBgvUnderProcess(
         selectedCandidate.id,
-        vendorNameInput.trim(),
+        resolvedVendorName,
         vendorCaseIdInput.trim(),
-        actionNotesInput.trim()
+        actionNotesInput.trim(),
+        resolvedVendorId
       );
       if (logAction) {
-        logAction('UPDATE', 'EMPLOYEES', `Dispatched BGV for ${selectedCandidate.employeeName} to ${vendorNameInput}`);
+        logAction('UPDATE', 'EMPLOYEES', `Dispatched BGV for ${selectedCandidate.employeeName} to ${resolvedVendorName}${resolvedVendorId ? ` (UID: ${resolvedVendorId})` : ''}`);
       }
-      onNotify(`Case for ${selectedCandidate.employeeName} marked Under Process with ${vendorNameInput}.`, 'success');
+      onNotify(`Case for ${selectedCandidate.employeeName} marked Under Process with ${resolvedVendorName}.`, 'success');
       setIsSendVendorModalOpen(false);
       setSelectedCandidate(null);
       setActionNotesInput('');
@@ -927,7 +955,9 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
                               size="sm"
                               onClick={() => {
                                 setSelectedCandidate(item);
-                                setVendorNameInput('HP Investigative Service');
+                                const defaultVendor = vendorUsers[0];
+                                setSelectedVendorId(defaultVendor ? defaultVendor.id : '__MANUAL__');
+                                setVendorNameInput(defaultVendor ? (defaultVendor.name || defaultVendor.email || 'HP Investigative Service') : 'HP Investigative Service');
                                 setVendorCaseIdInput('');
                                 setActionNotesInput('');
                                 setIsSendVendorModalOpen(true);
@@ -1361,17 +1391,58 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
               <div className="text-[11px] text-blue-700 mt-0.5">Site: {selectedCandidate.siteName}</div>
             </div>
 
-            <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-xl flex items-center justify-between">
-              <div>
-                <span className="text-[10px] uppercase font-bold text-purple-700 tracking-wider block">Verification Agency</span>
-                <span className="text-sm font-black text-slate-900 flex items-center gap-1.5 mt-0.5">
-                  <Building size={14} className="text-purple-600 shrink-0" />
-                  HP Investigative Service
-                </span>
-              </div>
-              <span className="px-2.5 py-1 rounded-full bg-purple-100 text-purple-800 font-bold text-[10px] border border-purple-200">
-                Official Agency
-              </span>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Verification Vendor / Agency</label>
+              <select
+                value={selectedVendorId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedVendorId(val);
+                  if (val !== '__MANUAL__') {
+                    const matched = vendorUsers.find(v => v.id === val);
+                    if (matched) setVendorNameInput(matched.name || matched.email || '');
+                  } else if (!vendorNameInput.trim()) {
+                    setVendorNameInput('HP Investigative Service');
+                  }
+                }}
+                className="w-full p-2.5 border border-slate-200 rounded-lg bg-white text-slate-800 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              >
+                {vendorUsers.map(v => (
+                  <option key={v.id} value={v.id}>
+                    {v.name || 'Unnamed Vendor'}{v.email ? ` — ${v.email}` : ''} [ID: {v.id.slice(0, 8)}]
+                  </option>
+                ))}
+                <option value="__MANUAL__">Manual / External Agency (Email Only — No Portal Login)</option>
+              </select>
+
+              {selectedVendorId !== '__MANUAL__' ? (() => {
+                const chosen = vendorUsers.find(v => v.id === selectedVendorId);
+                return chosen ? (
+                  <div className="mt-2 p-2.5 bg-purple-50/70 border border-purple-200 rounded-lg flex items-center justify-between">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-purple-700 block">Assigned Vendor Portal Account</span>
+                      <span className="font-bold text-slate-900">{chosen.name}</span>
+                      {chosen.email && <span className="text-[11px] text-slate-600 ml-1.5">({chosen.email})</span>}
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-mono text-[10px] border border-purple-200">
+                      UID: {chosen.id.slice(0, 8)}
+                    </span>
+                  </div>
+                ) : null;
+              })() : (
+                <div className="mt-2">
+                  <Input
+                    value={vendorNameInput}
+                    onChange={e => setVendorNameInput(e.target.value)}
+                    placeholder="e.g. HP Investigative Service"
+                  />
+                  {vendorUsers.length === 0 && (
+                    <p className="text-[10px] text-amber-700 mt-1">
+                      Tip: Assign the BGV Vendor permission to a staff account in Staff Management to let them log in directly.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <div>
@@ -1399,7 +1470,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
                 Cancel
               </Button>
               <Button type="submit" variant="primary" disabled={isSubmittingAction} className="bg-blue-600 hover:bg-blue-700 text-white font-bold">
-                {isSubmittingAction ? 'Updating...' : 'Confirm Dispatch to HP'}
+                {isSubmittingAction ? 'Updating...' : 'Confirm Dispatch'}
               </Button>
             </div>
           </form>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { getSecureURL, revokeSecureURL } from '../../services/storageService';
-import { Loader2, XCircle, FileText, ImageIcon } from 'lucide-react';
+import { Loader2, XCircle, FileText, ImageIcon, RotateCcw } from 'lucide-react';
 
 interface SecureDocumentLinkProps {
   path?: string | any;
@@ -26,6 +26,7 @@ const SecureDocumentLink: React.FC<SecureDocumentLinkProps> = ({
   children
 }) => {
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Sanitize: extract storagePath or path from object or string
   const target = rawPath ?? fileUrl;
@@ -33,11 +34,11 @@ const SecureDocumentLink: React.FC<SecureDocumentLinkProps> = ({
     ? ((target as any).storagePath || (target as any).path || (target as any).url || (target as any).downloadUrl || (target as any).fileUrl || '')
     : (typeof target === 'string' ? target : '');
 
-  const handleClick = async (e: React.MouseEvent<HTMLAnchorElement>) => {
-    e.preventDefault();
-    if (!path) return;
+  const openDocument = async () => {
+    if (!path || loading) return;
 
     setLoading(true);
+    setErrorMsg(null);
     try {
       let resolvedUrl = await getSecureURL(path);
       if (resolvedUrl && resolvedUrl.startsWith('data:')) {
@@ -54,20 +55,25 @@ const SecureDocumentLink: React.FC<SecureDocumentLinkProps> = ({
           }, 60000);
         }
       } else {
-        alert("Document URL could not be resolved or is invalid.");
+        setErrorMsg("Unable to open document. Please retry.");
       }
     } catch (err) {
       console.error("Failed to view secure document:", err);
-      alert("Failed to view document.");
+      setErrorMsg("Failed to load document.");
     } finally {
       setLoading(false);
     }
   };
 
+  const handleClick = async (e: React.MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => {
+    e.preventDefault();
+    await openDocument();
+  };
+
   if (loading) {
     return (
-      <span className="text-xs text-gray-400 italic flex items-center">
-        <Loader2 size={12} className="animate-spin mr-1"/> Fetching document...
+      <span className="text-xs text-gray-500 italic inline-flex items-center gap-1.5">
+        <Loader2 size={12} className="animate-spin text-blue-600" /> Fetching document...
       </span>
     );
   }
@@ -76,6 +82,23 @@ const SecureDocumentLink: React.FC<SecureDocumentLinkProps> = ({
     return (
       <span className="text-xs text-red-500 italic flex items-center">
         <XCircle size={12} className="mr-1"/> {fallbackText}
+      </span>
+    );
+  }
+
+  if (errorMsg) {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-red-600 font-medium inline-flex items-center gap-1">
+          <XCircle size={12} /> {errorMsg}
+        </span>
+        <button
+          type="button"
+          onClick={handleClick}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 hover:bg-red-100 text-red-700 font-semibold border border-red-200 transition-colors"
+        >
+          <RotateCcw size={11} /> Retry
+        </button>
       </span>
     );
   }
